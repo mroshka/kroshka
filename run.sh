@@ -25,8 +25,14 @@ if [ "${1:-}" = "--reload" ]; then
   EXTRA="--reload"
 fi
 
-echo "Сайт:  http://127.0.0.1:8000"
+# HOST=0.0.0.0 — сайт виден в локальной сети (телефон, другой ноутбук).
+# Наружу через роутер он при этом НЕ выходит: порт 8000 закрыт извне.
+HOST="${HOST:-0.0.0.0}"
+LAN_IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)"
+
+echo "Сайт (этот компьютер): http://127.0.0.1:8000"
+[ -n "$LAN_IP" ] && echo "Сайт (телефон в той же Wi-Fi): http://$LAN_IP:8000"
 echo "Админ: http://127.0.0.1:8000/admin  (пароль в ДОСТУП-АДМИНА.txt)"
 echo "Стоп:  Ctrl+C"
 echo
-exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 $EXTRA
+exec .venv/bin/uvicorn app.main:app --host "$HOST" --port 8000 $EXTRA

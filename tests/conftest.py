@@ -16,7 +16,10 @@ os.environ.update(
         "APP_ENV": "dev",
         "SECRET_KEY": "test-secret-key-0123456789abcdefghijklmnopqrstuv",
         "DATABASE_URL": f"sqlite:///{_TMP / 'test.db'}",
-        "TRUSTED_HOSTS": "testserver,localhost,127.0.0.1",
+        # как в .env: localhost + домены туннелей (wildcard поддержан Starlette).
+        # LAN-адрес в тестах не нужен — он у каждой машины свой, его проверяет
+        # отдельный тест по файлу .env.
+        "TRUSTED_HOSTS": "testserver,localhost,127.0.0.1,*.trycloudflare.com,*.lhr.life",
         "ALLOW_REGISTER": "true",
         "LOGIN_MAX_PER_ACCOUNT": "3",
         "LOGIN_MAX_PER_IP": "6",

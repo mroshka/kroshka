@@ -13,6 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .config import APP_DIR, settings
 from .db import init_db
 from .headers import SecurityHeadersMiddleware
+from .limits import BodyLimitMiddleware
 from .routers import account, admin, api, auth, public
 from .templating import render
 
@@ -38,8 +39,11 @@ app = FastAPI(
 app.state.admin_base = settings.admin_base
 
 # Порядок: последний добавленный middleware — самый внешний.
+# BodyLimit снаружи всех: тело запроса отбрасывается до разбора форм,
+# чтобы «залил 50 МБ» не съедало память даже на этапе парсинга.
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
 
 app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
 

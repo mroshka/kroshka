@@ -5,6 +5,7 @@ import re
 
 from sqlalchemy import select
 
+from app.config import settings
 from app.models import AuditLog, Order, User
 
 from .conftest import (
@@ -64,6 +65,54 @@ def test_nonce_matches_script_tag(client):
 def test_api_docs_disabled(client):
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert client.get(path).status_code == 404
+
+
+def test_foreign_host_header_rejected(client):
+    """Host-header injection: чужой домен отбивается до роутинга."""
+    r = client.get("/", headers={"Host": "evil.example.com"})
+    assert r.status_code == 400
+    assert "Invalid host header" in r.text
+
+
+def test_lan_and_tunnel_hosts_allowed(client):
+    """Доступ через туннель не ломает проверку Host (wildcard-домены)."""
+    for host in ("random-name.trycloudflare.com", "abc123.app.lhr.life", "localhost:8000"):
+        assert client.get("/", headers={"Host": host}).status_code == 200, host
+
+
+def test_env_lists_lan_and_tunnel_hosts():
+    """В .env должны быть и LAN-адрес, и домены туннелей — иначе телефон/ссылка получат 400."""
+    from pathlib import Path
+
+    env = Path(__file__).resolve().parent.parent / ".env"
+    if not env.exists():
+        env = Path(__file__).resolve().parent.parent / ".env.example"
+    raw = next(
+        (line.split("=", 1)[1] for line in env.read_text().splitlines() if line.startswith("TRUSTED_HOSTS=")),
+        "",
+    )
+    hosts = [h.strip() for h in raw.split(",") if h.strip()]
+    assert any(re.fullmatch(r"\d+\.\d+\.\d+\.\d+", h) for h in hosts), f"нет LAN-адреса: {hosts}"
+    assert any(h.startswith("*.") for h in hosts), f"нет wildcard для туннеля: {hosts}"
+
+
+def test_oversized_body_rejected(client):
+    """«Залил 50 МБ в форму»: тело больше лимита отбивается до разбора."""
+    payload = "x" * (settings.max_body_bytes + 1024)
+    r = client.post(
+        "/login",
+        content=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert r.status_code == 413
+    assert "Payload Too Large" in r.text
+
+
+def test_normal_form_still_accepted(client):
+    """Лимит не мешает обычным формам: килобайты проходят."""
+    make_user("size@bakery.test")
+    r = login(client, "size@bakery.test", USER_PASSWORD)
+    assert r.status_code == 303
 
 
 # ---------------------------------------------------------------------------

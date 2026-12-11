@@ -126,6 +126,9 @@ class Settings:
         else:
             self.trusted_hosts = ["localhost", "127.0.0.1", "testserver"]
         self.allow_register: bool = _bool("ALLOW_REGISTER", True)
+        # Потолок размера тела запроса: наши формы — единицы килобайт,
+        # 1 МиБ с запасом. Нужен против «залил 50 МБ в форму» (см. app/limits.py).
+        self.max_body_bytes: int = _int("MAX_BODY_BYTES", 1024 * 1024)
 
     @property
     def is_sqlite(self) -> bool:
