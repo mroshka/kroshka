@@ -1,24 +1,36 @@
 #!/usr/bin/env bash
-# Публичная ссылка на сайт через SSH-туннель localhost.run.
+# Публичная ссылка на сайт. Два движка, выбирается автоматически:
 #
-# Ничего устанавливать не нужно: используется только системный ssh.
-# Сайт остаётся на этом компьютере, туннель лишь принимает запросы снаружи
-# и передаёт их на 127.0.0.1:8000. Пока окно открыто — ссылка работает.
+#   1) cloudflared (tools/cloudflared) — домен *.trycloudflare.com.
+#      Не требует аккаунта, домен НЕ меняется, пока процесс жив.
+#   2) ssh + localhost.run — ничего не устанавливать, но бесплатный тариф
+#      сам меняет домен («This domain periodically rotates to a new one»).
 #
-#   ./tunnel.sh          запустить и получить ссылку
-#   Ctrl+C               закрыть доступ снаружи
+# Движок выбирается по факту, а не по наличию файла: cloudflared умеет быть
+# установленным, но бесполезным, если сеть режет api.trycloudflare.com
+# (у нас именно так — TCP проходит, а POST /tunnel сбрасывается). Поэтому
+# первая неудача cloudflared сразу переключает на ssh, без вечного рестарта.
 #
-# Что важно знать:
-#   * ссылка меняется при каждом запуске (бесплатный тариф);
-#   * адрес домена попадает в TRUSTED_HOSTS как wildcard (*.lhr.life),
-#     поэтому перезапуск приложения не нужен;
-#   * за один запрос снаружи платить нечем, кроме своей пропускной способности:
-#     не оставляйте туннель открытым на ночь.
+# Запуск:
+#   ./tunnel.sh              поднять туннель (Ctrl+C — закрыть)
+#   ./tunnel.sh --link       показать текущую ссылку
+#   ./tunnel.sh --ssh        принудительно ssh-движок
+#   ./tunnel.sh --cloudflare принудительно cloudflared
+#
+# Ссылка всегда пишется в ТУННЕЛЬ-ССЫЛКА.txt (в git не попадает).
 set -uo pipefail
 cd "$(dirname "$0")"
 
 PORT="${PORT:-8000}"
 LINK_FILE="ТУННЕЛЬ-ССЫЛКА.txt"
+PROJECT_DIR="$(pwd -P)"
+CF_BIN="tools/cloudflared"
+FORCE="${1:-}"
+
+if [ "$FORCE" = "--link" ]; then
+  if [ -s "$LINK_FILE" ]; then cat "$LINK_FILE"; else echo "ссылки пока нет — запустите ./tunnel.sh"; fi
+  exit 0
+fi
 
 if ! lsof -ti "tcp:$PORT" >/dev/null 2>&1; then
   echo "Сайт не запущен на порту $PORT."
@@ -26,12 +38,76 @@ if ! lsof -ti "tcp:$PORT" >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "Открываю туннель к http://127.0.0.1:$PORT ..."
-echo "Остановить: Ctrl+C"
-echo
+save_link() {
+  local url="$1"
+  [ -n "$url" ] || return 0
+  printf '%s\n' "$url" > "$LINK_FILE"
+  echo
+  echo "======================================================"
+  echo "  Ссылка: $url"
+  echo "  Сохранена в $LINK_FILE"
+  echo "  Откройте с телефона — сайт тот же, что на компьютере."
+  echo "======================================================"
+  echo
+}
 
-while true; do
-  # ServerAliveInterval не даёт провайдеру тихо убить соединение.
+# Отсекаем служебные хосты Cloudflare: они тоже на trycloudflare.com,
+# но туннелем не являются (именно на этом ловился ложный «api.trycloudflare.com»).
+extract_cf_url() {
+  grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$1" 2>/dev/null |
+    grep -vE '//(api|www|update|developers|dash)\.' |
+    head -1
+}
+
+# ---------------------------------------------------------------------------
+# Движок 1: cloudflared
+# ---------------------------------------------------------------------------
+start_cloudflared() {
+  local log; log="$(mktemp -t bakery-cf)"
+  echo "Туннель: Cloudflare (*.trycloudflare.com) — домен не меняется, пока жив процесс."
+  echo "Остановить: Ctrl+C"
+  echo
+
+  "$CF_BIN" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT" >"$log" 2>&1 &
+  local pid=$!
+
+  local waited=0 url=""
+  while [ "$waited" -lt 20 ]; do
+    if grep -q "failed to request quick Tunnel" "$log" 2>/dev/null; then
+      kill "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      rm -f "$log"
+      return 1          # сеть не даёт создать туннель — переключаемся на ssh
+    fi
+    url="$(extract_cf_url "$log")"
+    [ -n "$url" ] && break
+    if ! kill -0 "$pid" 2>/dev/null; then
+      rm -f "$log"
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+
+  if [ -n "$url" ]; then
+    save_link "$url"
+  else
+    echo "(ссылку не дождались за 20 секунд, смотрите журнал cloudflared)"
+  fi
+
+  wait "$pid"
+  rm -f "$log"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Движок 2: ssh + localhost.run
+# ---------------------------------------------------------------------------
+start_ssh() {
+  echo "Туннель: localhost.run через ssh (бесплатный тариф сам меняет домен)."
+  echo "Остановить: Ctrl+C"
+  echo
+
   ssh -o StrictHostKeyChecking=accept-new \
       -o ServerAliveInterval=20 \
       -o ServerAliveCountMax=3 \
@@ -39,28 +115,52 @@ while true; do
       -R "80:localhost:$PORT" nokey@localhost.run 2>&1 |
   while IFS= read -r line; do
     case "$line" in
-      *".app.lhr.life"*|*".lhr.life"*)
-        url=$(printf '%s' "$line" | grep -oE 'https://[A-Za-z0-9._-]+\.lhr\.life' | head -1)
-        if [ -n "$url" ]; then
-          printf '%s\n' "$url" > "$LINK_FILE"
-          {
-            echo
-            echo "======================================================"
-            echo "  Ссылка: $url"
-            echo "  Сохранена в $LINK_FILE"
-            echo "  Откройте с телефона — сайт тот же, что на компьютере."
-            echo "======================================================"
-            echo
-          }
-        fi
+      *".lhr.life"*)
+        found=$(printf '%s' "$line" | grep -oE 'https://[A-Za-z0-9._-]+\.lhr\.life' | head -1)
+        [ -n "$found" ] && save_link "$found"
         ;;
+      *"Welcome to localhost.run"*|*"======"*|*"To set up"*|*"More details"*|\
+      *"If you get"*|*"create a free"*|*"To explore"*|*"Open your tunnel"*|\
+      *"Pseudo-terminal"*|*"known_hosts"*)
+        ;; # служебный баннер сервиса не нужен
       *)
         printf '%s\n' "$line"
         ;;
     esac
   done
+}
 
+# ---------------------------------------------------------------------------
+# Диспетчер
+# ---------------------------------------------------------------------------
+if [ "$FORCE" = "--ssh" ]; then
+  USE_CF=0
+elif [ "$FORCE" = "--cloudflare" ]; then
+  USE_CF=1
+elif [ -x "$CF_BIN" ]; then
+  USE_CF=1
+else
+  USE_CF=0
+  echo "(бинарник cloudflared не найден — работаю через ssh)"
   echo
+fi
+
+while true; do
+  if [ "$USE_CF" = "1" ]; then
+    if start_cloudflared; then
+      echo "Туннель закрылся. Переподключаюсь через 3 секунды (Ctrl+C — выход)..."
+      sleep 3
+      continue
+    fi
+    echo
+    echo "cloudflared не смог создать туннель: сеть режет api.trycloudflare.com."
+    echo "Перехожу на ssh-вариант (localhost.run) — ссылка будет, но домен сменится."
+    echo
+    USE_CF=0
+    continue
+  fi
+
+  start_ssh
   echo "Туннель закрылся. Переподключаюсь через 3 секунды (Ctrl+C — выход)..."
   sleep 3
 done
