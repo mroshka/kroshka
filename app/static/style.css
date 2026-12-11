@@ -649,3 +649,29 @@ tr.out-deny:hover td, tr.out-fail:hover td { background: #ffebf1; }
   .twofa-setup { grid-template-columns: 1fr; }
   .twofa-qr { max-width: 220px; }
 }
+
+/* --- Выбор способа второго фактора: список кодов или приложение --- */
+.twofa-choice { align-items: start; margin-top: 18px; }
+
+.option-card {
+  padding: clamp(16px, 2.4vw, 24px);
+  border-radius: var(--radius);
+  background: #fffdf8;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-s);
+  display: flex; flex-direction: column;
+}
+.option-card h2 {
+  margin: 0 0 8px;
+  font-size: clamp(19px, 2vw, 23px);
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.option-card .steps { margin: 10px 0 14px; }
+.option-card form { margin-top: auto; }
+.option-card .badge { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+
+.small-qr { max-width: 190px; margin: 10px 0 14px; }
+
+@media (max-width: 720px) {
+  .twofa-choice { grid-template-columns: 1fr; }
+}

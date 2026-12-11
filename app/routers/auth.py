@@ -14,6 +14,7 @@ from ..auth import (
     audit,
     audit_deny,
     authenticate,
+    backup_codes_left,
     clear_cookie,
     client_ip,
     create_session,
@@ -249,11 +250,21 @@ async def logout(
 # Второй фактор при входе
 # ---------------------------------------------------------------------------
 @router.get("/login/2fa")
-def twofa_page(request: Request, _ctx: ContextDep, next: str | None = None):
+def twofa_page(request: Request, db: DbDep, _ctx: ContextDep, next: str | None = None):
     sess = getattr(request.state, "session", None)
     if sess is None or sess.verified:
         return RedirectResponse("/login", status_code=303)
-    return render(request, "login_2fa.html", page="login", next=safe_next_url(next))
+
+    user = db.get(User, sess.user_id)
+    method = user.twofa_kind if user is not None else "totp"
+    return render(
+        request,
+        "login_2fa.html",
+        page="login",
+        next=safe_next_url(next),
+        method=method,
+        codes_left=backup_codes_left(db, user.id) if method == "codes" else 0,
+    )
 
 
 @router.post("/login/2fa")
@@ -279,11 +290,15 @@ async def twofa_submit(
         clear_cookie(resp)
         return resp
 
-    ok, step = twofa.verify(user.totp_secret, code, user.totp_last_step)
+    ok, step = False, None
     used_backup = False
 
+    if user.twofa_kind == "totp":
+        ok, step = twofa.verify(user.totp_secret, code, user.totp_last_step)
+
     if not ok:
-        # Резервный код: одноразовый, сравниваем по хешу
+        # Одноразовый код из списка: для способа «codes» он основной,
+        # для TOTP — резервный на случай потери телефона.
         candidate = twofa.backup_code_hash(code)
         backup = db.scalar(
             select(BackupCode).where(
@@ -306,12 +321,20 @@ async def twofa_submit(
             clear_cookie(resp)
             flash(request, "Слишком много неверных кодов. Войдите заново.")
             return resp
+        if user.twofa_kind == "codes" and backup_codes_left(db, user.id) == 0:
+            error = "Коды закончились. Попросите администратора сбросить второй фактор."
+        elif user.twofa_kind == "codes":
+            error = "Неверный код. Возьмите следующий из своего списка."
+        else:
+            error = "Неверный код. Проверьте приложение-аутентификатор."
         return render(
             request,
             "login_2fa.html",
             page="login",
             next=next_url,
-            error="Неверный код. Проверьте приложение-аутентификатор.",
+            method=user.twofa_kind,
+            codes_left=backup_codes_left(db, user.id) if user.twofa_kind == "codes" else 0,
+            error=error,
         )
 
     if step is not None:

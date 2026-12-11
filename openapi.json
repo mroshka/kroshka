@@ -379,7 +379,7 @@
             "$ref": "#/components/responses/TooManyRequests"
           }
         },
-        "description": "Принимает 6-значный TOTP-код или резервный код вида `A1B2-C3D4`. Повторное использование уже принятого кода блокируется (защита от replay). Резервный код одноразовый. После успеха сессия повышается: токен и CSRF-секрет ротируются.",
+        "description": "Принимает 6-значный TOTP-код (способ `totp`), резервный код вида `A1B2-C3D4` или любой неиспользованный код из списка (способ `codes`). Повторное использование уже принятого кода блокируется, резервный код одноразовый. После успеха сессия повышается: токен и CSRF-секрет ротируются.",
         "requestBody": {
           "required": true,
           "content": {
@@ -682,7 +682,7 @@
             "$ref": "#/components/responses/Redirect"
           }
         },
-        "description": "Показывает секрет и QR-код для приложения-аутентификатора. Секрет хранится в БД в открытом виде только до подтверждения — после включения 2FA он нужен для проверки кодов.",
+        "description": "Два способа на выбор: список одноразовых кодов (ничего скачивать не нужно) и приложение-аутентификатор (TOTP). Для TOTP здесь показывается секрет и QR-код; для списка кодов секрет не нужен.",
         "security": [
           {
             "cookieAuth": []
@@ -729,7 +729,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Включить 2FA",
+        "summary": "Включить 2FA по приложению",
         "operationId": "post_account_2fa_enable",
         "responses": {
           "200": {
@@ -752,13 +752,59 @@
             "$ref": "#/components/responses/Forbidden"
           }
         },
-        "description": "Проверяет код из приложения и включает второй фактор. В ответ выдаются 10 одноразовых резервных кодов (в БД лежат только их SHA-256).",
+        "description": "Проверяет код из приложения и включает второй фактор способом `totp`. В ответ выдаются 10 резервных кодов (в БД лежат только их SHA-256).",
         "requestBody": {
           "required": true,
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
                 "$ref": "#/components/schemas/TwoFactorCodeForm"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/account/2fa/enable-codes": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Включить 2FA по списку кодов",
+        "operationId": "post_account_2fa_enable-codes",
+        "responses": {
+          "200": {
+            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "description": "Второй фактор без приложения: выдаёт 10 одноразовых кодов, каждый работает один раз. Пароль обязателен — иначе угнанная сессия могла бы включить 2FA и запереть владельца снаружи. TOTP-секрет при этом не создаётся.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/TwoFactorEnableCodesForm"
               }
             }
           }
@@ -788,7 +834,7 @@
             "$ref": "#/components/responses/Forbidden"
           }
         },
-        "description": "Требует и пароль, и действующий код — одной украденной сессии недостаточно.",
+        "description": "Требует и пароль, и действующий код: для способа `totp` — код из приложения, для `codes` — любой неиспользованный код из списка. Одной украденной сессии недостаточно. После отключения все прочие сессии отзываются.",
         "requestBody": {
           "required": true,
           "content": {
@@ -811,7 +857,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Перевыпустить резервные коды",
+        "summary": "Перевыпустить коды",
         "operationId": "post_account_2fa_backup-codes",
         "responses": {
           "200": {
@@ -834,7 +880,7 @@
             "$ref": "#/components/responses/Forbidden"
           }
         },
-        "description": "Генерирует новый набор из 10 кодов, старые перестают работать.",
+        "description": "Генерирует новый набор из 10 кодов, старые перестают работать. Для способа `codes` это и есть основной список, для `totp` — резервный.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1751,6 +1797,24 @@
         ],
         "additionalProperties": false
       },
+      "TwoFactorEnableCodesForm": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "Текущий пароль — подтверждение, что действие делает владелец"
+          },
+          "csrf_token": {
+            "type": "string",
+            "description": "CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST отклоняется с 403."
+          }
+        },
+        "required": [
+          "password",
+          "csrf_token"
+        ],
+        "additionalProperties": false
+      },
       "TwoFactorDisableForm": {
         "type": "object",
         "properties": {
@@ -1760,9 +1824,9 @@
           },
           "code": {
             "type": "string",
-            "description": "Действующий TOTP-код",
+            "description": "Код подтверждения: TOTP из приложения или неиспользованный код из списка",
             "minLength": 6,
-            "maxLength": 6
+            "maxLength": 9
           },
           "csrf_token": {
             "type": "string",

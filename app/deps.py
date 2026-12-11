@@ -67,6 +67,11 @@ def load_context(request: Request, db: DbDep) -> None:
                 display_name=user.display_name,
                 role=user.role,
                 is_active=user.is_active,
+                # Для панели второго фактора в кабинете. Простые значения,
+                # а не ORM-объект: шаблон должен работать после закрытия сессии.
+                totp_enabled=user.totp_enabled,
+                twofa_kind=user.twofa_kind,
+                totp_confirmed_at=user.totp_confirmed_at,
             )
         elif user is not None:
             auth.revoke_session(db, sess)

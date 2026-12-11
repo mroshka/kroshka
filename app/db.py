@@ -66,6 +66,7 @@ _LIGHT_MIGRATIONS: dict[str, dict[str, str]] = {
         "totp_enabled": "BOOLEAN DEFAULT 0 NOT NULL",
         "totp_confirmed_at": "DATETIME",
         "totp_last_step": "INTEGER",
+        "twofa_method": "VARCHAR(16)",
     },
     "sessions": {
         "verified": "BOOLEAN DEFAULT 1 NOT NULL",
@@ -86,6 +87,16 @@ def _apply_light_migrations() -> None:
             for name, ddl in columns.items():
                 if name not in present:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+        # Дозаполнение данных. У тех, кто включил 2FA до появления выбора способа,
+        # способ был единственным — TOTP.
+        if "users" in existing_tables:
+            conn.execute(
+                text(
+                    "UPDATE users SET twofa_method = 'totp' "
+                    "WHERE totp_enabled = 1 AND twofa_method IS NULL"
+                )
+            )
 
 
 def init_db() -> None:

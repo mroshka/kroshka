@@ -5,11 +5,11 @@ import uuid
 from datetime import timedelta
 
 from fastapi import Request, Response
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import AuditLog, User, UserSession, utcnow
+from .models import AuditLog, BackupCode, User, UserSession, utcnow
 from .security import csrf_token_for, hash_password, new_token, token_fingerprint, verify_password
 
 
@@ -207,6 +207,7 @@ def revoke_all_user_sessions(db: Session, user_id: int, *, except_id: str | None
 
 
 def session_csrf_token(sess: UserSession) -> str:
+    """CSRF-токен, привязанный к сессии: HMAC(secret, session_id)."""
     return csrf_token_for(sess.id, sess.csrf_secret)
 
 
@@ -218,6 +219,22 @@ def grant_sudo(db: Session, sess: UserSession) -> None:
 
 def has_sudo(sess: UserSession | None) -> bool:
     return bool(sess and sess.sudo_until and sess.sudo_until > utcnow())
+
+
+def backup_codes_left(db: Session, user_id: int) -> int:
+    """Сколько одноразовых кодов ещё не использовано.
+
+    Нужно и для способа «codes» (это основной фактор), и для TOTP
+    (предупреждаем, что резервные коды заканчиваются).
+    """
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(BackupCode)
+            .where(BackupCode.user_id == user_id, BackupCode.used_at.is_(None))
+        )
+        or 0
+    )
 
 
 def flash(request: Request, message: str) -> None:

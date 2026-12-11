@@ -71,9 +71,23 @@ class User(Base):
     totp_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # номер последнего использованного 30-секундного окна: защита от повторного входа тем же кодом
     totp_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Каким способом включён второй фактор: "totp" (приложение) или "codes"
+    # (список одноразовых кодов — без установки приложений). NULL — выключен.
+    twofa_method: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     sessions: Mapped[list["UserSession"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     orders: Mapped[list["Order"]] = relationship(back_populates="user")
+
+    @property
+    def twofa_kind(self) -> str:
+        """Действующий способ второго фактора: 'totp', 'codes' или '' (выключен).
+
+        У записей, включивших 2FA до появления выбора, колонка пуста —
+        для них способ однозначно TOTP.
+        """
+        if not self.totp_enabled:
+            return ""
+        return self.twofa_method or "totp"
 
 
 class UserSession(Base):

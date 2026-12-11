@@ -41,16 +41,31 @@
   {% if user.totp_enabled %}
     <p>
       <span class="badge st-ready">включена</span>
-      Подтверждена {{ user.totp_confirmed_at.strftime('%d.%m.%Y') if user.totp_confirmed_at else '—' }}.
-      При входе потребуется код из приложения-аутентификатора.
+      {% if user.twofa_kind == 'codes' %}
+        Способ: <strong>список кодов</strong> — при входе нужен один код из сохранённого
+        списка, приложения не нужны.
+        {% if codes_left|default(0) %}
+          Осталось неиспользованных: {{ codes_left }}.
+        {% else %}
+          <strong>Коды закончились</strong> — перевыпустите список, иначе войти не получится.
+        {% endif %}
+      {% else %}
+        Способ: <strong>приложение-аутентификатор</strong> (TOTP).
+        Подтверждена {{ user.totp_confirmed_at.strftime('%d.%m.%Y') if user.totp_confirmed_at else '—' }}.
+      {% endif %}
     </p>
+
+    {% if user.twofa_kind == 'codes' and 0 < codes_left|default(0) <= 3 %}
+      <div class="notice">Коды заканчиваются: осталось {{ codes_left }}. Перевыпустите список заранее.</div>
+    {% endif %}
+
     <div class="two">
       <form method="post" action="/account/2fa/backup-codes">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label>Пароль для новых резервных кодов
+        <label>Пароль для новых {% if user.twofa_kind == 'codes' %}кодов доступа{% else %}резервных кодов{% endif %}
           <input type="password" name="password" required maxlength="256" autocomplete="current-password">
         </label>
-        <button type="submit">Перевыпустить резервные коды</button>
+        <button type="submit">{% if user.twofa_kind == 'codes' %}Перевыпустить коды{% else %}Перевыпустить резервные коды{% endif %}</button>
       </form>
 
       <form method="post" action="/account/2fa/disable">
@@ -58,9 +73,10 @@
         <label>Пароль
           <input type="password" name="password" required maxlength="256" autocomplete="current-password">
         </label>
-        <label>Текущий код из приложения
-          <input type="text" name="code" required inputmode="numeric" maxlength="9"
-                 autocomplete="one-time-code" placeholder="123 456">
+        <label>{% if user.twofa_kind == 'codes' %}Один неиспользованный код из списка{% else %}Текущий код из приложения{% endif %}
+          <input type="text" name="code" required inputmode="text" maxlength="9"
+                 autocomplete="one-time-code"
+                 placeholder="{% if user.twofa_kind == 'codes' %}A1B2-C3D4{% else %}123 456{% endif %}">
         </label>
         <button type="submit" class="danger">Отключить</button>
       </form>
@@ -68,8 +84,8 @@
   {% else %}
     <p>
       <span class="badge st-new">выключена</span>
-      Вход защищён только паролем. Включите второй фактор — при входе дополнительно
-      понадобится код из приложения-аутентификатора.
+      Вход защищён только паролем. Включите второй фактор — на выбор список кодов
+      (без приложений) или приложение-аутентификатор.
     </p>
     <p class="mt"><a class="button primary" href="/account/2fa/setup">Включить второй фактор</a></p>
   {% endif %}

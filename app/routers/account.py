@@ -10,7 +10,14 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from ..auth import audit, authenticate, flash, revoke_all_user_sessions, revoke_session
+from ..auth import (
+    audit,
+    authenticate,
+    backup_codes_left,
+    flash,
+    revoke_all_user_sessions,
+    revoke_session,
+)
 from ..config import settings
 from ..models import BackupCode
 from .. import twofa
@@ -48,7 +55,13 @@ def account_page(request: Request, db: DbDep, user: Annotated[User, Depends(requ
         .order_by(Order.created_at.desc())
         .limit(50)
     ).all()
-    return render(request, "account.html", page="account", orders=orders)
+    return render(
+        request,
+        "account.html",
+        page="account",
+        orders=orders,
+        codes_left=backup_codes_left(db, user.id) if user.twofa_kind == "codes" else 0,
+    )
 
 
 @router.post("/account/profile")
@@ -241,6 +254,7 @@ async def twofa_enable(
         )
 
     user.totp_enabled = True
+    user.twofa_method = "totp"
     user.totp_confirmed_at = utcnow()
     # Номер шага здесь НЕ запоминаем: иначе человек, включивший 2FA и сразу
     # вышедший/вошедший в течение тех же 30 секунд, получил бы «неверный код».
@@ -257,6 +271,53 @@ async def twofa_enable(
     audit(db, request, "2fa.enabled", actor=user, target=f"user:{user.id}")
     # Показываем коды ровно один раз — в базе только хеши.
     return render(request, "account/2fa_codes.html", page="account", codes=codes, first_time=True)
+
+
+@router.post("/account/2fa/enable-codes")
+async def twofa_enable_codes(
+    request: Request,
+    db: DbDep,
+    user: Annotated[User, Depends(require_user)],
+    _csrf: Annotated[None, Depends(csrf_protect)],
+):
+    """Второй фактор без приложения: список одноразовых кодов.
+
+    Человек один раз сохраняет 10 кодов и при входе вводит по одному.
+    Ничего скачивать не нужно. TOTP-секрет при этом не создаётся.
+
+    Пароль обязателен: иначе угнанная сессия могла бы включить 2FA и
+    заблокировать владельца снаружи.
+    """
+    if user.totp_enabled:
+        flash(request, "Двухфакторная аутентификация уже включена")
+        return RedirectResponse("/account", status_code=303)
+
+    form = await request.form()
+    password = form.get("password") if isinstance(form.get("password"), str) else ""
+
+    if authenticate(db, user.email, password) is None:
+        audit(db, request, "2fa.enable_codes", outcome="deny", actor=user, detail="bad password")
+        flash(request, "Пароль неверен")
+        return RedirectResponse("/account/2fa/setup", status_code=303)
+
+    user.totp_enabled = True
+    user.twofa_method = "codes"
+    user.totp_confirmed_at = utcnow()
+    # TOTP-секрет не нужен: способ другой. Заодно чистим, если он был создан.
+    user.totp_secret = None
+    user.totp_last_step = None
+
+    for old in db.scalars(select(BackupCode).where(BackupCode.user_id == user.id)):
+        db.delete(old)
+    codes = twofa.new_backup_codes()
+    for code_value in codes:
+        db.add(BackupCode(user_id=user.id, code_hash=twofa.backup_code_hash(code_value)))
+
+    audit(db, request, "2fa.enabled", actor=user, target=f"user:{user.id}", detail="method=codes")
+    # Показываем коды ровно один раз — в базе только хеши.
+    return render(
+        request, "account/2fa_codes.html", page="account", codes=codes, first_time=True, method="codes"
+    )
 
 
 @router.post("/account/2fa/backup-codes")
@@ -281,7 +342,14 @@ async def twofa_regenerate_backup(
         db.add(BackupCode(user_id=user.id, code_hash=twofa.backup_code_hash(code_value)))
 
     audit(db, request, "2fa.backup_regenerate", actor=user)
-    return render(request, "account/2fa_codes.html", page="account", codes=codes, first_time=False)
+    return render(
+        request,
+        "account/2fa_codes.html",
+        page="account",
+        codes=codes,
+        first_time=False,
+        method=user.twofa_kind,
+    )
 
 
 @router.post("/account/2fa/disable")
@@ -301,13 +369,27 @@ async def twofa_disable(
         flash(request, "Пароль неверен")
         return RedirectResponse("/account", status_code=303)
 
-    ok, _ = twofa.verify(user.totp_secret, code, None)
+    if user.twofa_kind == "codes":
+        # Подтверждаем владение списком: подойдёт любой неиспользованный код.
+        candidate = twofa.backup_code_hash(code)
+        listed = db.scalar(
+            select(BackupCode).where(
+                BackupCode.user_id == user.id,
+                BackupCode.code_hash == candidate,
+                BackupCode.used_at.is_(None),
+            )
+        )
+        ok = listed is not None
+    else:
+        ok, _ = twofa.verify(user.totp_secret, code, None)
+
     if not ok:
         audit(db, request, "2fa.disable", outcome="deny", actor=user, detail="bad code")
         flash(request, "Неверный код подтверждения")
         return RedirectResponse("/account", status_code=303)
 
     user.totp_enabled = False
+    user.twofa_method = None
     user.totp_secret = None
     user.totp_last_step = None
     user.totp_confirmed_at = None
