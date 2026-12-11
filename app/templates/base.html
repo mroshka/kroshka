@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ site_name }}{% endblock %}</title>
+  <link rel="stylesheet" href="/static/fonts.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">{{ site_name }}</a>
+  <nav>
+    <a href="/">Меню</a>
+    {% if user %}
+      <a href="/account">Кабинет</a>
+      {% if user.role == 'admin' %}<a href="{{ admin_base }}/">Админка</a>{% endif %}
+      <form method="post" action="/logout" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="link">Выйти</button>
+      </form>
+    {% else %}
+      <a href="/login">Вход</a>
+      <a href="/register">Регистрация</a>
+    {% endif %}
+  </nav>
+</header>
+
+<main>
+  {% if flash %}<div class="flash">{{ flash }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+
+<footer>
+  <span>Учебный проект. Защищённая пекарня.</span>
+  {% if request_id %}<span class="muted">rid: {{ request_id[:8] }}</span>{% endif %}
+</footer>
+</body>
+</html>

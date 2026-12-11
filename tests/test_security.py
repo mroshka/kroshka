@@ -1,0 +1,564 @@
+"""Тесты безопасности: ровно то, что будет пробовать автоматика и локальная LLM."""
+from __future__ import annotations
+
+import re
+
+from sqlalchemy import select
+
+from app.models import AuditLog, Order, User
+
+from .conftest import (
+    ADMIN_EMAIL,
+    ADMIN_PASSWORD,
+    USER_PASSWORD,
+    csrf,
+    login,
+    make_admin,
+    make_product,
+    make_user,
+)
+
+CSRF_RE = re.compile(r'name="csrf_token" value="([^"]+)"')
+
+
+# ---------------------------------------------------------------------------
+# 1. Заголовки и базовая гигиена
+# ---------------------------------------------------------------------------
+def test_security_headers_present(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["x-frame-options"] == "DENY"
+    assert "script-src 'none'" in r.headers["content-security-policy"]
+    assert r.headers["referrer-policy"].startswith("strict-origin")
+    assert "geolocation=()" in r.headers["permissions-policy"]
+    assert r.headers["server"] == "bakery"
+
+
+def test_api_docs_disabled(client):
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 2. Регистрация / вход
+# ---------------------------------------------------------------------------
+def test_register_login_flow(client):
+    token = csrf(client, "/register")
+    r = client.post(
+        "/register",
+        data={
+            "email": "new@bakery.test",
+            "display_name": "Новый",
+            "password": USER_PASSWORD,
+            "password2": USER_PASSWORD,
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"] == "/login"
+
+    r = login(client, "new@bakery.test", USER_PASSWORD)
+    assert r.status_code == 303
+    assert client.get("/account").status_code == 200
+
+
+def test_register_cannot_escalate_role(client):
+    """Mass assignment: role=admin в форме не должен ни на что влиять."""
+    token = csrf(client, "/register")
+    client.post(
+        "/register",
+        data={
+            "email": "sneaky@bakery.test",
+            "display_name": "Хитрый",
+            "password": USER_PASSWORD,
+            "password2": USER_PASSWORD,
+            "role": "admin",
+            "is_active": "true",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "sneaky@bakery.test"))
+        assert user is not None
+        assert user.role == "user"
+
+
+def test_weak_password_rejected(client):
+    token = csrf(client, "/register")
+    r = client.post(
+        "/register",
+        data={
+            "email": "weak@bakery.test",
+            "display_name": "Слабый",
+            "password": "qwerty123",
+            "password2": "qwerty123",
+            "csrf_token": token,
+        },
+    )
+    assert r.status_code == 200
+    assert "Пароль" in r.text
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.scalar(select(User).where(User.email == "weak@bakery.test")) is None
+
+
+def test_login_error_is_identical_for_unknown_user_and_wrong_password(client):
+    """User enumeration: тексты и коды ответов должны совпадать."""
+    make_user("real@bakery.test")
+
+    r1 = login(client, "real@bakery.test", "Wrong-Password-123")
+    r2 = login(client, "ghost@bakery.test", "Wrong-Password-123")
+
+    assert r1.status_code == r2.status_code == 200
+    assert "Неверный e-mail или пароль" in r1.text
+    assert "Неверный e-mail или пароль" in r2.text
+    # ни в одном ответе нет подсказки, существует ли аккаунт
+    assert "не найден" not in r2.text.lower()
+
+
+def test_sql_injection_in_login_is_not_fatal(client):
+    make_user("real2@bakery.test")
+    for payload in ["' OR 1=1 --", "admin'--", "'; DROP TABLE users;--", "\" OR \"\"=\""]:
+        r = login(client, payload, "x")
+        assert r.status_code == 200
+        assert "Неверный e-mail или пароль" in r.text
+    # таблица жива
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.scalar(select(User).where(User.email == "real2@bakery.test")) is not None
+
+
+# ---------------------------------------------------------------------------
+# 3. CSRF
+# ---------------------------------------------------------------------------
+def test_post_without_csrf_rejected(client):
+    make_user("csrf@bakery.test")
+    r = client.post("/login", data={"email": "csrf@bakery.test", "password": USER_PASSWORD})
+    assert r.status_code == 403
+
+
+def test_post_with_forged_csrf_rejected(client):
+    make_user("csrf2@bakery.test")
+    r = client.post(
+        "/login",
+        data={"email": "csrf2@bakery.test", "password": USER_PASSWORD, "csrf_token": "deadbeef" * 8},
+    )
+    assert r.status_code == 403
+
+
+def test_cross_site_post_rejected_by_origin(client):
+    make_user("csrf3@bakery.test")
+    token = csrf(client, "/login")
+    r = client.post(
+        "/login",
+        data={"email": "csrf3@bakery.test", "password": USER_PASSWORD, "csrf_token": token},
+        headers={"origin": "https://evil.example"},
+    )
+    assert r.status_code == 403
+
+
+def test_csrf_token_bound_to_session(client):
+    """Токен одной сессии не должен приниматься в другой."""
+    make_user("a@bakery.test")
+    make_user("b@bakery.test")
+    token_a = csrf(client, "/login")
+    client.cookies.clear()
+    login(client, "b@bakery.test", USER_PASSWORD)
+    r = client.post(
+        "/account/logout-all",
+        data={"csrf_token": token_a},
+    )
+    assert r.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# 4. RBAC и админка
+# ---------------------------------------------------------------------------
+def test_anonymous_cannot_reach_admin(client):
+    r = client.get("/admin/")
+    assert r.status_code == 404  # не 403: не подтверждаем существование раздела
+
+
+def test_regular_user_cannot_reach_admin(client):
+    make_user("plain@bakery.test")
+    login(client, "plain@bakery.test", USER_PASSWORD)
+    for path in ("/admin/", "/admin/users", "/admin/orders", "/admin/products", "/admin/audit"):
+        assert client.get(path).status_code == 404, path
+
+
+def test_regular_user_cannot_post_admin_actions(client):
+    make_user("plain2@bakery.test")
+    login(client, "plain2@bakery.test", USER_PASSWORD)
+    token = CSRF_RE.search(client.get("/account").text).group(1)
+    r = client.post("/admin/users/1", data={"role": "admin", "is_active": "on", "csrf_token": token})
+    assert r.status_code == 404
+
+
+def test_admin_access_allowed(client):
+    make_admin()
+    r = login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
+    assert r.status_code == 303
+    assert client.get("/admin/").status_code == 200
+
+
+def test_admin_denied_access_is_audited(client):
+    make_user("spy@bakery.test")
+    login(client, "spy@bakery.test", USER_PASSWORD)
+    client.get("/admin/users")
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        events = [r.event for r in session.scalars(select(AuditLog)).all()]
+        assert "admin.access" in events
+
+
+def test_destructive_admin_action_requires_step_up(client):
+    """Изменение роли без свежего подтверждения пароля уводит на /admin/confirm."""
+    admin_id = make_admin()
+    victim_id = make_user("victim@bakery.test")
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    token = CSRF_RE.search(client.get("/admin/users").text).group(1)
+
+    r = client.post(
+        f"/admin/users/{victim_id}",
+        data={"role": "admin", "is_active": "on", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert "/admin/confirm" in r.headers["location"]
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.get(User, victim_id).role == "user"
+        assert session.get(User, admin_id).role == "admin"
+
+
+def test_admin_cannot_demote_self(client):
+    admin_id = make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    # сначала подтверждаем пароль (step-up)
+    token = CSRF_RE.search(client.get("/admin/confirm").text).group(1)
+    client.post("/admin/confirm", data={"password": ADMIN_PASSWORD, "next": "/admin/users", "csrf_token": token})
+
+    token = CSRF_RE.search(client.get("/admin/users").text).group(1)
+    client.post(f"/admin/users/{admin_id}", data={"role": "user", "csrf_token": token})
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.get(User, admin_id).role == "admin"
+
+
+# ---------------------------------------------------------------------------
+# 5. IDOR
+# ---------------------------------------------------------------------------
+def _create_order(client, product_id: int, qty: int = 2) -> None:
+    token = CSRF_RE.search(client.get("/").text).group(1)
+    client.post(
+        "/orders",
+        data={f"qty_{product_id}": str(qty), "comment": "тест", "csrf_token": token},
+        follow_redirects=False,
+    )
+
+
+def test_idor_foreign_order_is_404(client):
+    product_id = make_product()
+    make_user("owner@bakery.test")
+    make_user("thief@bakery.test")
+
+    login(client, "owner@bakery.test", USER_PASSWORD)
+    _create_order(client, product_id)
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        public_id = session.scalar(select(Order.public_id))
+
+    client.cookies.clear()
+    login(client, "thief@bakery.test", USER_PASSWORD)
+    assert client.get(f"/account/orders/{public_id}").status_code == 404
+    token = CSRF_RE.search(client.get("/account").text).group(1)
+    assert client.post(f"/account/orders/{public_id}/cancel", data={"csrf_token": token}).status_code == 404
+
+
+def test_idor_admin_order_id_enumeration(client):
+    """Перебор /admin/orders/<n> без роли admin не работает вообще."""
+    product_id = make_product()
+    make_user("u1@bakery.test")
+    login(client, "u1@bakery.test", USER_PASSWORD)
+    _create_order(client, product_id)
+
+    client.cookies.clear()
+    make_user("u2@bakery.test")
+    login(client, "u2@bakery.test", USER_PASSWORD)
+    for order_id in range(1, 5):
+        assert client.get(f"/admin/orders/{order_id}").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 6. Логика заказа
+# ---------------------------------------------------------------------------
+def test_price_is_computed_server_side(client):
+    """Подмена цены в форме не влияет на сумму: сервер берёт цену из БД."""
+    product_id = make_product(price_cents=10000)
+    make_user("buyer@bakery.test")
+    login(client, "buyer@bakery.test", USER_PASSWORD)
+
+    token = CSRF_RE.search(client.get("/").text).group(1)
+    client.post(
+        "/orders",
+        data={
+            f"qty_{product_id}": "3",
+            "price": "1",
+            "price_cents": "1",
+            "total_cents": "1",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        order = session.scalar(select(Order))
+        assert order is not None
+        assert order.total_cents == 30000  # 3 × 100.00 ₽, а не 3 ₽
+
+
+def test_negative_and_huge_quantity_rejected(client):
+    product_id = make_product()
+    make_user("qty@bakery.test")
+    login(client, "qty@bakery.test", USER_PASSWORD)
+
+    for bad in ("-5", "0", "1000", "1.5", "abc", "9e9"):
+        token = CSRF_RE.search(client.get("/").text).group(1)
+        client.post(
+            "/orders",
+            data={f"qty_{product_id}": bad, "csrf_token": token},
+            follow_redirects=False,
+        )
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        assert session.scalar(select(Order)) is None
+
+
+def test_stock_cannot_go_negative(client):
+    product_id = make_product(stock=2)
+    make_user("stock@bakery.test")
+    login(client, "stock@bakery.test", USER_PASSWORD)
+    token = CSRF_RE.search(client.get("/").text).group(1)
+    client.post("/orders", data={f"qty_{product_id}": "5", "csrf_token": token}, follow_redirects=False)
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        from app.models import Product
+
+        assert session.get(Product, product_id).stock == 2
+        assert session.scalar(select(Order)) is None
+
+
+def test_inactive_product_cannot_be_ordered(client):
+    product_id = make_product()
+    make_user("inactive@bakery.test")
+    login(client, "inactive@bakery.test", USER_PASSWORD)
+    from app.db import SessionLocal
+    from app.models import Product
+
+    with SessionLocal() as session:
+        product = session.get(Product, product_id)
+        product.is_active = False
+        session.commit()
+
+    token = CSRF_RE.search(client.get("/").text).group(1)
+    client.post("/orders", data={f"qty_{product_id}": "1", "csrf_token": token}, follow_redirects=False)
+    with SessionLocal() as session:
+        assert session.scalar(select(Order)) is None
+
+
+# ---------------------------------------------------------------------------
+# 7. XSS
+# ---------------------------------------------------------------------------
+def test_stored_xss_is_escaped(client):
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    token = CSRF_RE.search(client.get("/admin/products/new").text).group(1)
+    payload = "<script>alert('xss')</script><img src=x onerror=alert(1)>"
+    client.post(
+        "/admin/products/new",
+        data={
+            "name": payload,
+            "slug": "xss-test",
+            "description": payload,
+            "price": "10.00",
+            "stock": "1",
+            "is_active": "on",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+
+    client.cookies.clear()
+    html = client.get("/").text
+    # payload не должен попасть в разметку как исполняемый код
+    assert "<script>alert('xss')</script>" not in html
+    assert "<img src=x onerror" not in html
+    # и должен присутствовать в экранированном виде
+    assert "&lt;script&gt;alert" in html
+    assert "&lt;img src=x onerror=alert(1)&gt;" in html
+
+
+def test_reflected_xss_in_query_is_escaped(client):
+    r = client.get("/login?next=%3Cscript%3Ealert(1)%3C/script%3E")
+    assert "<script>alert(1)</script>" not in r.text
+
+
+# ---------------------------------------------------------------------------
+# 8. Брутфорс и сессии
+# ---------------------------------------------------------------------------
+def test_bruteforce_leads_to_lockout(client):
+    make_user("brute@bakery.test")
+    statuses = []
+    for _ in range(5):
+        r = login(client, "brute@bakery.test", "Wrong-Pass-999")
+        statuses.append(r.status_code)
+    # либо 429 (rate limit), либо сообщение о блокировке аккаунта
+    assert 429 in statuses or any("заблокирован" in login(client, "brute@bakery.test", "Wrong-Pass-999").text for _ in [0])
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "brute@bakery.test"))
+        assert user.locked_until is not None or user.failed_logins >= 3
+
+
+def test_session_token_rotates_on_login(client):
+    make_user("rot@bakery.test")
+    login(client, "rot@bakery.test", USER_PASSWORD)
+    first = client.cookies.get("sid")
+    client.cookies.clear()
+    login(client, "rot@bakery.test", USER_PASSWORD)
+    second = client.cookies.get("sid")
+    assert first and second and first != second
+
+
+def test_logout_invalidates_session(client):
+    make_user("out@bakery.test")
+    login(client, "out@bakery.test", USER_PASSWORD)
+    token = CSRF_RE.search(client.get("/account").text).group(1)
+    client.post("/logout", data={"csrf_token": token}, follow_redirects=False)
+    assert client.get("/account", follow_redirects=False).status_code == 303
+
+
+def test_password_change_kills_other_sessions(client):
+    make_user("multi@bakery.test")
+    login(client, "multi@bakery.test", USER_PASSWORD)
+    old_cookie = client.cookies.get("sid")
+
+    token = CSRF_RE.search(client.get("/account").text).group(1)
+    client.post(
+        "/account/password",
+        data={
+            "current_password": USER_PASSWORD,
+            "new_password": "Brand-New-Passphrase-77",
+            "new_password2": "Brand-New-Passphrase-77",
+            "csrf_token": token,
+        },
+    )
+    # текущая сессия жива
+    assert client.get("/account").status_code == 200
+
+    # «другая» сессия со старым токеном — нет
+    client.cookies.clear()
+    client.cookies.set("sid", old_cookie, domain="testserver", path="/")
+    assert client.get("/account", follow_redirects=False).status_code == 303
+
+
+# ---------------------------------------------------------------------------
+# 9. Open redirect
+# ---------------------------------------------------------------------------
+def test_open_redirect_blocked(client):
+    make_user("redir@bakery.test")
+    for bad in ("//evil.example", "https://evil.example", "/\\evil.example", "javascript:alert(1)"):
+        r = login(client, "redir@bakery.test", USER_PASSWORD, next_url=bad)
+        assert r.status_code == 303
+        assert r.headers["location"].startswith("/"), bad
+        assert "evil.example" not in r.headers["location"]
+        client.cookies.clear()
+
+
+# ---------------------------------------------------------------------------
+# 10. Ошибки не раскрывают внутренности
+# ---------------------------------------------------------------------------
+def test_errors_do_not_leak_internals(client):
+    r = client.get("/no-such-page")
+    assert r.status_code == 404
+    body = r.text.lower()
+    for leak in ("traceback", "sqlalchemy", "fastapi", "postgres", "sqlite", "select *"):
+        assert leak not in body
+
+
+# ---------------------------------------------------------------------------
+# 11. Прочее из арсенала автоматических сканеров
+# ---------------------------------------------------------------------------
+def test_host_header_injection_rejected(client):
+    """Подмена Host: атака на сброс пароля/абсолютные ссылки. Должна отбиваться middleware."""
+    r = client.get("/", headers={"host": "evil.example"})
+    assert r.status_code == 400
+
+
+def test_profile_update_cannot_change_role(client):
+    """Mass assignment на /account/profile: role/email/is_active игнорируются."""
+    make_user("mass@bakery.test")
+    login(client, "mass@bakery.test", USER_PASSWORD)
+    token = CSRF_RE.search(client.get("/account").text).group(1)
+    client.post(
+        "/account/profile",
+        data={"display_name": "Новое имя", "role": "admin", "email": "root@x.test", "is_active": "on", "csrf_token": token},
+    )
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "mass@bakery.test"))
+        assert user is not None
+        assert user.role == "user"
+        assert user.display_name == "Новое имя"
+
+
+def test_unsupported_methods_rejected(client):
+    for method in ("PUT", "DELETE", "PATCH"):
+        r = client.request(method, "/admin/users/1")
+        assert r.status_code in (404, 405), method
+
+
+def test_oversized_comment_is_truncated_not_crashing(client):
+    product_id = make_product()
+    make_user("long@bakery.test")
+    login(client, "long@bakery.test", USER_PASSWORD)
+    token = CSRF_RE.search(client.get("/").text).group(1)
+    r = client.post(
+        "/orders",
+        data={f"qty_{product_id}": "1", "comment": "A" * 5000, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        order = session.scalar(select(Order))
+        assert order is not None
+        assert len(order.comment) <= 500
+
+
+def test_admin_path_guessing_does_not_leak(client):
+    """Перебор типовых админ-путей не должен давать 200 анониму."""
+    for path in ("/admin", "/admin/", "/administrator", "/wp-admin", "/admin/login", "/api/admin"):
+        assert client.get(path).status_code in (404, 405), path

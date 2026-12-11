@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Регистрация — {{ site_name }}{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <h1>Регистрация</h1>
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+  <form method="post" action="/register">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>E-mail
+      <input type="email" name="email" required maxlength="254" autocomplete="username"
+             value="{{ form.email if form else '' }}">
+    </label>
+    <label>Как к вам обращаться
+      <input type="text" name="display_name" required minlength="2" maxlength="80"
+             value="{{ form.display_name if form else '' }}">
+    </label>
+    <label>Пароль <span class="muted small">(минимум 10 символов)</span>
+      <input type="password" name="password" required minlength="10" maxlength="128" autocomplete="new-password">
+    </label>
+    <label>Пароль ещё раз
+      <input type="password" name="password2" required minlength="10" maxlength="128" autocomplete="new-password">
+    </label>
+    <button type="submit" class="primary">Создать аккаунт</button>
+  </form>
+  <p class="muted small">Уже есть аккаунт? <a href="/login">Войти</a></p>
+</section>
+{% endblock %}

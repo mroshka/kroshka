@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}{{ product.name }} — {{ site_name }}{% endblock %}
+{% block content %}
+
+{% set img = product_image(product.slug) %}
+
+<article class="product">
+  <div class="product-media">
+    {% if img %}
+      <img src="{{ img }}" alt="{{ product.name }}" width="900" height="900">
+    {% else %}
+      <span class="card-ph big">{{ product.name[:1] }}</span>
+    {% endif %}
+  </div>
+
+  <div class="product-info">
+    <p class="hero-kicker dark">Пекарня «Крошка»</p>
+    <h1>{{ product.name }}</h1>
+    <p class="price big">{{ money(product.price_cents) }}<small>Br</small></p>
+    <p class="product-text">{{ product.description }}</p>
+
+    <p class="stock-line">
+      {% if product.stock > 0 %}
+        В наличии: <strong>{{ product.stock }}</strong> шт.
+      {% else %}
+        <span class="out">Сегодня разобрали</span>
+      {% endif %}
+    </p>
+
+    {% if user %}
+      <form method="post" action="/orders" class="order-box flat">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="qty_{{ product.id }}" value="1">
+        <label class="grow">
+          Комментарий
+          <input type="text" name="comment" maxlength="500" placeholder="например, к 9:00">
+        </label>
+        <button type="submit" class="primary" {% if product.stock <= 0 %}disabled{% endif %}>
+          Заказать 1 шт.
+        </button>
+      </form>
+    {% else %}
+      <p class="login-hint"><a href="/login">Войдите</a>, чтобы заказать.</p>
+    {% endif %}
+
+    <p class="back"><a href="/">← ко всему меню</a></p>
+  </div>
+</article>
+
+{% endblock %}

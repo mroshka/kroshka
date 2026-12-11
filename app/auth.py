@@ -1,0 +1,256 @@
+"""Жизненный цикл сессий и вход/выход. Вся логика — в одном месте, роутеры её только вызывают."""
+from __future__ import annotations
+
+import uuid
+from datetime import timedelta
+
+from fastapi import Request, Response
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from .config import settings
+from .models import AuditLog, User, UserSession, utcnow
+from .security import csrf_token_for, hash_password, new_token, token_fingerprint, verify_password
+
+
+# ---------------------------------------------------------------------------
+# Аудит
+# ---------------------------------------------------------------------------
+def _write_audit(
+    db: Session,
+    request: Request,
+    event: str,
+    *,
+    outcome: str,
+    actor: User | None,
+    actor_email: str | None,
+    target: str,
+    detail: str,
+) -> None:
+    db.add(
+        AuditLog(
+            event=event,
+            outcome=outcome,
+            actor_user_id=actor.id if actor else None,
+            actor_email=(actor.email if actor else actor_email) or None,
+            ip=client_ip(request),
+            user_agent=(request.headers.get("user-agent") or "")[:255],
+            target=target[:120],
+            detail=detail[:500],
+            request_id=getattr(request.state, "request_id", ""),
+        )
+    )
+    db.flush()
+
+
+def audit(
+    db: Session,
+    request: Request,
+    event: str,
+    *,
+    outcome: str = "ok",
+    actor: User | None = None,
+    actor_email: str | None = None,
+    target: str = "",
+    detail: str = "",
+) -> None:
+    """Событие в общей транзакции запроса (пишется вместе с бизнес-изменениями)."""
+    _write_audit(db, request, event, outcome=outcome, actor=actor, actor_email=actor_email, target=target, detail=detail)
+
+
+def audit_deny(
+    db: Session,
+    request: Request,
+    event: str,
+    *,
+    outcome: str = "deny",
+    actor: User | None = None,
+    actor_email: str | None = None,
+    target: str = "",
+    detail: str = "",
+) -> None:
+    """Событие отказа, которое ОБЯЗАНО выжить.
+
+    Отказ в доступе всегда заканчивается исключением -> get_db делает rollback.
+    Поэтому пишем событие и сразу коммитим: иначе журнал «попыток влезть в админку»
+    окажется пустым ровно тогда, когда он нужнее всего.
+
+    Отдельное соединение здесь использовать нельзя: в SQLite это второй писатель
+    и мгновенный `database is locked`, поэтому коммитим ту же сессию.
+    """
+    _write_audit(db, request, event, outcome=outcome, actor=actor, actor_email=actor_email, target=target, detail=detail)
+    db.commit()
+
+
+def client_ip(request: Request) -> str:
+    """IP клиента. За обратным прокси берём X-Forwarded-For, но только ПЕРВЫЙ адрес.
+
+    ВАЖНО: приложение слушает только localhost за Nginx, который сам перезаписывает
+    X-Forwarded-For, поэтому подделать заголовок снаружи нельзя (см. deploy/nginx.conf).
+    """
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()[:45]
+    return (request.client.host if request.client else "")[:45]
+
+
+# ---------------------------------------------------------------------------
+# Сессии
+# ---------------------------------------------------------------------------
+def _set_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=settings.cookie_name,
+        value=token,
+        max_age=settings.session_abs_hours * 3600,
+        httponly=True,          # JS не читает cookie -> украсть через XSS нельзя
+        secure=settings.cookie_secure,  # только HTTPS (в проде; в dev — http)
+        samesite="lax",         # CSRF-барьер №1, при этом не ломает обычную навигацию
+        path="/",
+    )
+
+
+def clear_cookie(response: Response) -> None:
+    response.delete_cookie(key=settings.cookie_name, path="/", httponly=True, secure=settings.cookie_secure, samesite="lax")
+
+
+def create_session(
+    db: Session,
+    request: Request,
+    response: Response,
+    user: User,
+    *,
+    verified: bool = True,
+    ttl_minutes: int | None = None,
+) -> UserSession:
+    """Создаёт НОВУЮ сессию и всегда выдаёт НОВЫЙ токен (защита от session fixation).
+
+    verified=False — «полусессия»: пароль верный, но второй фактор ещё не пройден.
+    Живёт несколько минут и не даёт доступа ни к чему, кроме формы 2FA.
+    """
+    token = new_token()
+    now = utcnow()
+    ttl = timedelta(minutes=ttl_minutes) if ttl_minutes else timedelta(hours=settings.session_abs_hours)
+    sess = UserSession(
+        id=uuid.uuid4().hex,
+        user_id=user.id,
+        token_hash=token_fingerprint(token),
+        csrf_secret=new_token(),
+        created_at=now,
+        last_seen_at=now,
+        expires_at=now + ttl,
+        ip=client_ip(request),
+        user_agent=(request.headers.get("user-agent") or "")[:255],
+        verified=verified,
+    )
+    db.add(sess)
+    db.flush()
+    _set_cookie(response, token)
+    return sess
+
+
+def load_session(db: Session, request: Request) -> UserSession | None:
+    """Достаёт живую сессию по cookie. Побочный эффект: продлевает idle-таймаут."""
+    token = request.cookies.get(settings.cookie_name)
+    if not token or len(token) > 200:
+        return None
+    sess = db.scalar(select(UserSession).where(UserSession.token_hash == token_fingerprint(token)))
+    if sess is None:
+        return None
+
+    now = utcnow()
+    if sess.revoked_at is not None or sess.expires_at <= now:
+        return None
+
+    # Idle-таймаут: сессия без активности дольше N минут умирает.
+    if sess.last_seen_at + timedelta(minutes=settings.session_idle_minutes) <= now:
+        sess.revoked_at = now
+        db.flush()
+        return None
+
+    # Продление last_seen пишем не чаще раза в минуту — иначе лишняя запись на каждый запрос.
+    if sess.last_seen_at + timedelta(seconds=60) <= now:
+        sess.last_seen_at = now
+        db.flush()
+    return sess
+
+
+def promote_session(db: Session, sess: UserSession, response: Response) -> None:
+    """Второй фактор пройден: превращаем полусессию в полноценную.
+
+    Токен и CSRF-секрет при этом меняются: смена уровня доступа = смена
+    идентификатора сессии, иначе возможна фиксация.
+    """
+    token = new_token()
+    sess.token_hash = token_fingerprint(token)
+    sess.csrf_secret = new_token()
+    sess.verified = True
+    sess.expires_at = utcnow() + timedelta(hours=settings.session_abs_hours)
+    sess.last_seen_at = utcnow()
+    db.flush()
+    _set_cookie(response, token)
+
+
+def revoke_session(db: Session, sess: UserSession) -> None:
+    sess.revoked_at = utcnow()
+    sess.flash = None
+    db.flush()
+
+
+def revoke_all_user_sessions(db: Session, user_id: int, *, except_id: str | None = None) -> int:
+    """Гасит все сессии пользователя (смена пароля, блокировка, «выйти везде»)."""
+    stmt = update(UserSession).where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
+    if except_id:
+        stmt = stmt.where(UserSession.id != except_id)
+    result = db.execute(stmt.values(revoked_at=utcnow()))
+    db.flush()
+    return int(result.rowcount or 0)
+
+
+def session_csrf_token(sess: UserSession) -> str:
+    return csrf_token_for(sess.id, sess.csrf_secret)
+
+
+def grant_sudo(db: Session, sess: UserSession) -> None:
+    """Step-up аутентификация: подтверждение паролем перед опасными действиями."""
+    sess.sudo_until = utcnow() + timedelta(minutes=settings.sudo_minutes)
+    db.flush()
+
+
+def has_sudo(sess: UserSession | None) -> bool:
+    return bool(sess and sess.sudo_until and sess.sudo_until > utcnow())
+
+
+def flash(request: Request, message: str) -> None:
+    """Одноразовое сообщение в серверной сессии (не в cookie — не раздувает заголовки)."""
+    sess: UserSession | None = getattr(request.state, "session", None)
+    if sess is not None:
+        sess.flash = message[:300]
+
+
+def pop_flash(request: Request) -> str | None:
+    sess: UserSession | None = getattr(request.state, "session", None)
+    if sess is None or not sess.flash:
+        return None
+    msg = sess.flash
+    sess.flash = None
+    return msg
+
+
+# ---------------------------------------------------------------------------
+# Аутентификация
+# ---------------------------------------------------------------------------
+def authenticate(db: Session, email: str, password: str) -> User | None:
+    """Проверка пары email/пароль. Время ответа одинаково для «нет юзера» и «неверный пароль»."""
+    user = db.scalar(select(User).where(User.email == email))
+    if user is None:
+        from .security import dummy_verify
+
+        dummy_verify()  # не даём измерить разницу во времени
+        return None
+    ok, needs_rehash = verify_password(password, user.password_hash)
+    if not ok:
+        return None
+    if needs_rehash:
+        user.password_hash = hash_password(password)
+        db.flush()
+    return user

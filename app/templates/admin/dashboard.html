@@ -1,0 +1,29 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_content %}
+<h1>Сводка</h1>
+<div class="stats">
+  <div class="stat"><span>{{ stats.orders_new }}</span><small>новых заказов</small></div>
+  <div class="stat"><span>{{ stats.orders_total }}</span><small>заказов всего</small></div>
+  <div class="stat"><span>{{ money(stats.revenue_cents) }} Br</span><small>в работе и выдано</small></div>
+  <div class="stat"><span>{{ stats.users_total }}</span><small>пользователей</small></div>
+  <div class="stat"><span>{{ stats.products_active }}</span><small>позиций в меню</small></div>
+</div>
+
+<h2>Последние заказы</h2>
+<table>
+  <thead><tr><th>Номер</th><th>Клиент</th><th>Сумма</th><th>Статус</th><th>Создан</th></tr></thead>
+  <tbody>
+  {% for o in recent %}
+    <tr>
+      <td><a href="{{ admin_base }}/orders/{{ o.id }}">{{ o.public_id }}</a></td>
+      <td>{{ o.user_id }}</td>
+      <td>{{ money(o.total_cents) }} Br</td>
+      <td><span class="badge st-{{ o.status }}">{{ status_labels[o.status] }}</span></td>
+      <td>{{ o.created_at.strftime('%d.%m %H:%M') }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="5" class="muted">Заказов нет</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

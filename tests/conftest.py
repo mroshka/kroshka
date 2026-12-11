@@ -1,0 +1,107 @@
+"""Общая обвязка тестов.
+
+ВАЖНО: переменные окружения выставляются ДО импорта приложения —
+конфиг читается один раз при импорте.
+"""
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+from pathlib import Path
+
+_TMP = Path(tempfile.mkdtemp(prefix="bakery-test-"))
+os.environ.update(
+    {
+        "APP_ENV": "dev",
+        "SECRET_KEY": "test-secret-key-0123456789abcdefghijklmnopqrstuv",
+        "DATABASE_URL": f"sqlite:///{_TMP / 'test.db'}",
+        "TRUSTED_HOSTS": "testserver,localhost,127.0.0.1",
+        "ALLOW_REGISTER": "true",
+        "LOGIN_MAX_PER_ACCOUNT": "3",
+        "LOGIN_MAX_PER_IP": "6",
+        "LOGIN_WINDOW_MINUTES": "15",
+        "REGISTER_MAX_PER_IP": "100",
+        # тестовые параметры Argon2: в проде используются значения по умолчанию
+        "ARGON2_TIME_COST": "1",
+        "ARGON2_MEMORY_KIB": "8192",
+        "ARGON2_PARALLELISM": "1",
+    }
+)
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import select  # noqa: E402
+
+from app.db import Base, SessionLocal, engine, init_db  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models import Product, User  # noqa: E402
+from app.security import hash_password  # noqa: E402
+
+CSRF_RE = re.compile(r'name="csrf_token" value="([^"]+)"')
+
+ADMIN_EMAIL = "admin@bakery.test"
+ADMIN_PASSWORD = "Admin-Str0ng-Passphrase-42"
+USER_PASSWORD = "User-Str0ng-Passphrase-42"
+
+
+@pytest.fixture(scope="session")
+def client():
+    init_db()
+    with TestClient(app, base_url="http://testserver") as c:
+        yield c
+
+
+@pytest.fixture(autouse=True)
+def clean_db():
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    yield
+
+
+@pytest.fixture
+def db():
+    with SessionLocal() as session:
+        yield session
+
+
+def csrf(client: TestClient, path: str = "/login") -> str:
+    html = client.get(path).text
+    match = CSRF_RE.search(html)
+    assert match, f"csrf token not found on {path}"
+    return match.group(1)
+
+
+def make_user(email: str, password: str = USER_PASSWORD, role: str = "user") -> int:
+    with SessionLocal() as session:
+        user = User(
+            email=email,
+            password_hash=hash_password(password),
+            display_name="Тест",
+            role=role,
+            is_active=True,
+        )
+        session.add(user)
+        session.commit()
+        return user.id
+
+
+def make_admin() -> int:
+    return make_user(ADMIN_EMAIL, ADMIN_PASSWORD, role="admin")
+
+
+def make_product(slug: str = "hleb", name: str = "Хлеб", price_cents: int = 10000, stock: int = 50) -> int:
+    with SessionLocal() as session:
+        product = Product(slug=slug, name=name, description="тест", price_cents=price_cents, stock=stock)
+        session.add(product)
+        session.commit()
+        return product.id
+
+
+def login(client: TestClient, email: str, password: str, next_url: str = "/account"):
+    token = csrf(client, "/login")
+    return client.post(
+        "/login",
+        data={"email": email, "password": password, "csrf_token": token, "next": next_url},
+        follow_redirects=False,
+    )

@@ -1,0 +1,99 @@
+"""Конфигурация приложения. Всё через переменные окружения (12-factor).
+
+Правила:
+  * секреты НИКОГДА не хранятся в коде и не коммитятся;
+  * в проде приложение падает при старте, если секрет слабый/отсутствует
+    (fail-closed лучше, чем тихо работать с дефолтным ключом).
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+APP_DIR = BASE_DIR / "app"
+
+# .env читается, если файл есть; реальные переменные окружения имеют приоритет.
+try:  # pragma: no cover
+    from dotenv import load_dotenv
+
+    load_dotenv(BASE_DIR / ".env", override=False)
+except ImportError:  # pragma: no cover
+    pass
+
+
+def _bool(name: str, default: bool = False) -> bool:
+    return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
+class Settings:
+    def __init__(self) -> None:
+        self.env: str = os.getenv("APP_ENV", "dev").strip().lower()
+        self.is_prod: bool = self.env == "prod"
+        self.debug: bool = _bool("DEBUG", False) and not self.is_prod
+
+        # --- секрет подписи (CSRF, служебные токены) ---
+        self.secret_key: str = os.getenv("SECRET_KEY", "").strip()
+        if not self.secret_key:
+            if self.is_prod:
+                raise RuntimeError("SECRET_KEY is required in production")
+            self.secret_key = "dev-only-insecure-key-do-not-use-in-prod"
+        if self.is_prod and (len(self.secret_key) < 43 or "change" in self.secret_key.lower()):
+            raise RuntimeError("SECRET_KEY too weak: need >=43 chars from a CSPRNG")
+
+        # --- БД ---
+        default_db = f"sqlite:///{BASE_DIR / 'bakery.db'}"
+        self.database_url: str = os.getenv("DATABASE_URL", default_db).strip()
+
+        # --- cookie / сессии ---
+        # __Host- префикс: браузер гарантирует Secure + Path=/ + отсутствие Domain,
+        # т.е. cookie нельзя «перевесить» с поддомена (защита от cookie tossing).
+        self.cookie_name: str = "__Host-sid" if self.is_prod else "sid"
+        self.cookie_secure: bool = self.is_prod
+        self.session_idle_minutes: int = _int("SESSION_IDLE_MINUTES", 30)
+        self.session_abs_hours: int = _int("SESSION_ABS_HOURS", 12)
+        self.sudo_minutes: int = _int("SUDO_MINUTES", 10)
+
+        # --- Argon2id (только для ускорения тестов; в prod не переопределять) ---
+        self.argon2_time_cost: int = _int("ARGON2_TIME_COST", 3)
+        self.argon2_memory_kib: int = _int("ARGON2_MEMORY_KIB", 64 * 1024)
+        self.argon2_parallelism: int = _int("ARGON2_PARALLELISM", 4)
+
+        # --- второй фактор ---
+        self.require_admin_2fa: bool = _bool("REQUIRE_ADMIN_2FA", False)
+        self.totp_issuer: str = os.getenv("TOTP_ISSUER", "Пекарня Крошка")
+        self.totp_pending_minutes: int = _int("TOTP_PENDING_MINUTES", 5)
+        self.totp_max_attempts: int = _int("TOTP_MAX_ATTEMPTS", 5)
+
+        # --- лимиты ---
+        self.login_max_per_account: int = _int("LOGIN_MAX_PER_ACCOUNT", 5)
+        self.login_max_per_ip: int = _int("LOGIN_MAX_PER_IP", 20)
+        self.login_window_minutes: int = _int("LOGIN_WINDOW_MINUTES", 15)
+        self.lockout_minutes: int = _int("LOCKOUT_MINUTES", 15)
+        self.register_max_per_ip: int = _int("REGISTER_MAX_PER_IP", 5)
+
+        # --- прочее ---
+        self.admin_base: str = os.getenv("ADMIN_BASE_PATH", "/admin").rstrip("/") or "/admin"
+        raw_hosts = os.getenv("TRUSTED_HOSTS", "").strip()
+        if raw_hosts:
+            self.trusted_hosts: list[str] = [h.strip() for h in raw_hosts.split(",") if h.strip()]
+        elif self.is_prod:
+            # fail-closed: без явного списка хостов приложение не стартует
+            raise RuntimeError("TRUSTED_HOSTS is required in production (e.g. 'bakery.example.com')")
+        else:
+            self.trusted_hosts = ["localhost", "127.0.0.1", "testserver"]
+        self.allow_register: bool = _bool("ALLOW_REGISTER", True)
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.database_url.startswith("sqlite")
+
+
+settings = Settings()

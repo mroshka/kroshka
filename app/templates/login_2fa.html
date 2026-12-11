@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Подтверждение входа — {{ site_name }}{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <p class="hero-kicker dark">Второй шаг</p>
+  <h1>Введите код</h1>
+  <p class="muted">Откройте приложение-аутентификатор (Google Authenticator, Aegis, 1Password)
+     и введите шестизначный код для <strong>Пекарня «Крошка»</strong>.</p>
+
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+  <form method="post" action="/login/2fa">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next or '/account' }}">
+    <label>Код из приложения
+      <input type="text" name="code" required inputmode="numeric" pattern="[0-9 ]{6,9}"
+             maxlength="9" autocomplete="one-time-code" autofocus
+             placeholder="123 456" class="code-input">
+    </label>
+    <button type="submit" class="primary">Подтвердить</button>
+  </form>
+
+  <p class="muted small mt">
+    Потеряли телефон? Введите один из резервных кодов вместо шестизначного.
+  </p>
+  <p class="muted small"><a href="/login">← вернуться к входу</a></p>
+</section>
+{% endblock %}

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Двухфакторная аутентификация — {{ site_name }}{% endblock %}
+{% block content %}
+<section class="panel">
+  <p class="hero-kicker dark">Безопасность</p>
+  <h1>Подключение второго фактора</h1>
+
+  {% if required %}
+    <div class="notice">
+      Администратор обязан включить двухфакторную аутентификацию, чтобы открыть панель.
+    </div>
+  {% endif %}
+
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+  <div class="twofa-setup">
+    <div class="twofa-qr">
+      <img src="/account/2fa/qr.png" alt="QR-код для приложения-аутентификатора" width="220" height="220">
+    </div>
+
+    <div class="twofa-steps">
+      <ol class="steps">
+        <li>Откройте Google Authenticator, Aegis, 1Password или другое TOTP-приложение.</li>
+        <li>Нажмите «Добавить» и отсканируйте QR-код слева.</li>
+        <li>Если камера недоступна — введите ключ вручную:</li>
+      </ol>
+
+      <p class="secret-key"><code>{{ secret }}</code></p>
+      <p class="muted small">Тип: TOTP, 6 цифр, шаг 30 секунд, алгоритм SHA-1.</p>
+
+      <form method="post" action="/account/2fa/enable">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Код из приложения
+          <input type="text" name="code" required inputmode="numeric" pattern="[0-9 ]{6,9}"
+                 maxlength="9" autocomplete="one-time-code" placeholder="123 456" class="code-input">
+        </label>
+        <button type="submit" class="primary">Включить</button>
+        <a class="button" href="/account">Отмена</a>
+      </form>
+    </div>
+  </div>
+</section>
+{% endblock %}

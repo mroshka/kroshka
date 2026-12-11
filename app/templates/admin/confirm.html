@@ -1,0 +1,15 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_content %}
+<h1>Подтверждение действия</h1>
+<p>Это действие меняет права, цены или доступность позиций. Введите пароль ещё раз —
+подтверждение действует 10 минут.</p>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+<form method="post" action="{{ admin_base }}/confirm" class="panel narrow">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="next" value="{{ next }}">
+  <label>Ваш пароль
+    <input type="password" name="password" required maxlength="256" autocomplete="current-password" autofocus>
+  </label>
+  <button type="submit" class="primary">Подтвердить</button>
+</form>
+{% endblock %}

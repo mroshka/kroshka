@@ -1,0 +1,35 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_content %}
+<div class="row-between">
+  <h1>Меню</h1>
+  <a class="button primary" href="{{ admin_base }}/products/new">+ Добавить позицию</a>
+</div>
+
+<table>
+  <thead><tr><th>ID</th><th>Название</th><th>Slug</th><th>Цена</th><th>Склад</th><th>Активна</th><th></th></tr></thead>
+  <tbody>
+  {% for p in products %}
+    <tr>
+      <td>{{ p.id }}</td>
+      <td>{{ p.name }}</td>
+      <td class="muted">{{ p.slug }}</td>
+      <td>{{ money(p.price_cents) }} Br</td>
+      <td>{{ p.stock }}</td>
+      <td>{{ 'да' if p.is_active else 'нет' }}</td>
+      <td class="actions">
+        <a href="{{ admin_base }}/products/{{ p.id }}/edit">Изменить</a>
+        {% if p.is_active %}
+        <form method="post" action="{{ admin_base }}/products/{{ p.id }}/delete" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="link danger">Снять</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7" class="muted">Пусто</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="muted small">Снятие с продажи требует повторного подтверждения паролем (step-up).</p>
+{% endblock %}

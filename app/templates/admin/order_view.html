@@ -1,0 +1,34 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_content %}
+<h1>Заказ {{ order.public_id }}</h1>
+<p class="muted">Клиент: {{ order.user.email if order.user else '—' }} · {{ order.created_at.strftime('%d.%m.%Y %H:%M') }}</p>
+
+<table>
+  <thead><tr><th>Позиция</th><th>Цена</th><th>Кол-во</th><th>Сумма</th></tr></thead>
+  <tbody>
+  {% for i in order.items %}
+    <tr><td>{{ i.product_name }}</td><td>{{ money(i.unit_price_cents) }} Br</td><td>{{ i.qty }}</td>
+        <td>{{ money(i.unit_price_cents * i.qty) }} Br</td></tr>
+  {% endfor %}
+  </tbody>
+  <tfoot><tr><td colspan="3">Итого</td><td>{{ money(order.total_cents) }} Br</td></tr></tfoot>
+</table>
+
+{% if order.comment %}<p><strong>Комментарий:</strong> {{ order.comment }}</p>{% endif %}
+
+<h2>Статус</h2>
+<p>Текущий: <span class="badge st-{{ order.status }}">{{ status_labels[order.status] }}</span></p>
+<form method="post" action="{{ admin_base }}/orders/{{ order.id }}/status" class="order-box">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label class="grow">Новый статус
+    <select name="status">
+      {% for s in statuses %}
+        <option value="{{ s }}" {% if s == order.status %}disabled{% endif %}>{{ status_labels[s] }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="primary">Применить</button>
+</form>
+<p class="muted small">Сервер принимает только переходы, разрешённые машиной состояний.</p>
+<p><a href="{{ admin_base }}/orders">← ко всем заказам</a></p>
+{% endblock %}

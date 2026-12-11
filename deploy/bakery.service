@@ -1,0 +1,38 @@
+[Unit]
+Description=Bakery web app (uvicorn)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=bakery
+Group=bakery
+WorkingDirectory=/srv/bakery
+EnvironmentFile=/etc/bakery/bakery.env
+# Приложение слушает ТОЛЬКО localhost — снаружи только nginx
+ExecStart=/srv/bakery/.venv/bin/uvicorn app.main:app \
+    --host 127.0.0.1 --port 8000 \
+    --proxy-headers --forwarded-allow-ips 127.0.0.1 \
+    --no-server-header --workers 2
+Restart=on-failure
+RestartSec=3
+
+# --- песочница systemd ---
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ReadWritePaths=/var/lib/bakery
+
+[Install]
+WantedBy=multi-user.target

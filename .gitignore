@@ -1,0 +1,31 @@
+# Секреты и данные
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+deploy/certs/
+deploy/.env
+
+# Учётные данные, которые генерируются при первом запуске
+ДОСТУП-*.txt
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Редакторы / ОС
+.idea/
+.vscode/
+.DS_Store
+
+# Логи
+*.log

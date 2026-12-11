@@ -1,0 +1,1281 @@
+openapi: 3.1.0
+info:
+  title: Пекарня «Крошка» — API
+  version: 1.0.0
+  description: |
+    Сайт пекарни: витрина, заявки, личный кабинет и админ-панель.
+
+    **Как устроен API.** Интерфейс — серверный рендеринг HTML без JavaScript.
+    Все изменяющие операции принимают `application/x-www-form-urlencoded`
+    (обычная HTML-форма) и отвечают редиректом `303` (паттерн PRG), поэтому
+    описаны здесь как form-эндпоинты, а не как JSON.
+
+    **CSRF.** Любой `POST` обязан содержать поле `csrf_token` — HMAC-токен,
+    привязанный к серверной сессии. Без него ответ `403`. Токен лежит в скрытом
+    поле каждой формы; для анонимных форм (вход, регистрация) выпускается
+    отдельный подписанный токен.
+
+    **Аутентификация.** Cookie `sid` (в продакшене `__Host-sid`): `HttpOnly`,
+    `Secure`, `SameSite=Lax`. В БД хранится только `sha256` от токена — украденная
+    база не даёт войти. Сессия может быть неподтверждённой (`verified=false`):
+    такая сессия не даёт доступа ни к чему, пока не введён второй фактор.
+
+    **Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — всё
+    перечисленное плюс управление товарами, заявками и пользователями.
+    Роль выдаётся только скриптом `scripts/seed.py`, через HTTP — никогда.
+
+    **Деньги.** Целое число копеек. Цена и сумма заявки считаются исключительно
+    на сервере из БД: клиент присылает только `product_id` и количество.
+
+    **Главный сценарий задания.** Посетитель отправляет заявку (`POST /orders`) →
+    администратор видит её в `GET /admin/orders` и меняет статус
+    (`POST /admin/orders/{order_id}/status`) по конечному автомату
+    `new → confirmed → baking → ready → done`, с возможной отменой на любом шаге
+    до `done`.
+  license:
+    name: Учебный проект
+servers:
+- url: http://127.0.0.1:8000
+  description: Локальный запуск (по умолчанию)
+- url: https://bakery.example.by
+  description: Продакшен за Nginx (пример)
+tags:
+- name: catalog
+  description: Публичный JSON API. Только чтение — не меняет данные, не требует сессии и CSRF.
+- name: shop
+  description: 'HTML-витрина и оформление заявки. Здесь начинается главный сценарий: посетитель отправляет
+    заявку.'
+- name: auth
+  description: Регистрация, вход, второй фактор, выход. Пароли — Argon2id, сессии — серверные, cookie
+    HttpOnly.
+- name: account
+  description: 'Личный кабинет: профиль, пароль, свои заявки, двухфакторная аутентификация. Все операции
+    только над своими данными.'
+- name: admin
+  description: Админ-панель. Каждый маршрут защищён проверкой роли; при её отсутствии возвращается **404,
+    а не 403** — чтобы не подтверждать существование админки. Опасные операции дополнительно требуют step-up.
+- name: service
+  description: Служебные эндпоинты.
+paths:
+  /api/v1/products:
+    get:
+      tags:
+      - catalog
+      summary: Каталог товаров (JSON)
+      operationId: get_api_v1_products
+      responses:
+        '200':
+          description: Данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+      description: 'Активные товары с постраничной выдачей. Только чтение: эндпоинт не меняет состояние,
+        поэтому не требует ни сессии, ни CSRF-токена. Снятые с продажи товары не отдаются.'
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+        description: Размер страницы
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+        description: Смещение от начала списка
+      security: []
+  /api/v1/products/{slug}:
+    get:
+      tags:
+      - catalog
+      summary: Один товар (JSON)
+      operationId: get_api_v1_products_slug
+      responses:
+        '200':
+          description: Данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: Товар по slug. Если товара нет или он снят с продажи — 404, как и на витрине.
+      parameters:
+      - name: slug
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-z0-9]+(?:-[a-z0-9]+)*$
+        description: ЧПУ товара, например hleb-borodinskiy
+      security: []
+  /:
+    get:
+      tags:
+      - shop
+      summary: Витрина
+      operationId: get_root
+      responses:
+        '200': &id001
+          description: HTML-страница (серверный рендеринг, без JavaScript).
+          content:
+            text/html:
+              schema:
+                type: string
+      description: 'Главная страница: активные товары и форма заявки (корзина на одной странице).'
+      security: []
+  /product/{slug}:
+    get:
+      tags:
+      - shop
+      summary: Карточка товара
+      operationId: get_product_slug
+      responses:
+        '200': *id001
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: Подробная страница товара с формой заявки. 404, если товар снят с продажи.
+      security: []
+  /orders:
+    post:
+      tags:
+      - shop
+      summary: Оформить заявку (главный сценарий)
+      operationId: post_orders
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      description: 'Посетитель отправляет заявку: количество по каждой позиции + комментарий. Цена и сумма
+        считаются только на сервере из БД — клиент присылает лишь `qty_<product_id>`, поэтому подменить
+        цену в запросе невозможно. Заявка получает статус `new`, остатки уменьшаются, событие пишется
+        в аудит. Дальше её видит и меняет статус администратор.'
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/OrderForm'
+      security:
+      - cookieAuth: []
+  /register:
+    get:
+      tags:
+      - auth
+      summary: Страница регистрации
+      operationId: get_register
+      responses:
+        '200': *id001
+      description: Форма регистрации. Роль всегда `user` — получить `admin` через HTTP невозможно.
+      security: []
+    post:
+      tags:
+      - auth
+      summary: Зарегистрироваться
+      operationId: post_register
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      description: Создаёт пользователя с ролью `user`. Ответ одинаковый для занятого и свободного e-mail
+        (защита от перечисления аккаунтов), пароль хешируется Argon2id.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RegisterForm'
+      security: []
+  /login:
+    get:
+      tags:
+      - auth
+      summary: Страница входа
+      operationId: get_login
+      responses:
+        '200': *id001
+      description: Форма входа (первый шаг).
+      security: []
+    post:
+      tags:
+      - auth
+      summary: Войти
+      operationId: post_login
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      description: 'Проверяет пару e-mail/пароль. Если у пользователя включена двухфакторная аутентификация,
+        создаётся **неподтверждённая** сессия и происходит редирект на `/login/2fa`: до ввода кода сессия
+        не даёт доступа ни к чему. Есть защита от брутфорса: счётчик попыток по e-mail и по IP, ответ
+        429 с задержкой.'
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/LoginForm'
+      security: []
+  /login/2fa:
+    get:
+      tags:
+      - auth
+      summary: 'Второй фактор: ввод кода'
+      operationId: get_login_2fa
+      responses:
+        '200': *id001
+      description: Страница ввода TOTP-кода. Доступна только при наличии неподтверждённой сессии.
+      security: []
+    post:
+      tags:
+      - auth
+      summary: 'Второй фактор: проверить код'
+      operationId: post_login_2fa
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+      description: 'Принимает 6-значный TOTP-код или резервный код вида `A1B2-C3D4`. Повторное использование
+        уже принятого кода блокируется (защита от replay). Резервный код одноразовый. После успеха сессия
+        повышается: токен и CSRF-секрет ротируются.'
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TwoFactorLoginForm'
+      security: []
+  /logout:
+    post:
+      tags:
+      - auth
+      summary: Выйти
+      operationId: post_logout
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: Удаляет текущую сессию из БД и стирает cookie.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CsrfOnlyForm'
+      security:
+      - cookieAuth: []
+  /account:
+    get:
+      tags:
+      - account
+      summary: Личный кабинет
+      operationId: get_account
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      description: Профиль, смена пароля, свои заявки, настройка двухфакторной аутентификации.
+      security:
+      - cookieAuth: []
+  /account/profile:
+    post:
+      tags:
+      - account
+      summary: Изменить имя
+      operationId: post_account_profile
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: 'Меняет только `display_name`. Массовое присваивание исключено: `extra="forbid"` и
+        явный список полей, поэтому прислать `role=admin` в форме бесполезно.'
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProfileForm'
+      security:
+      - cookieAuth: []
+  /account/password:
+    post:
+      tags:
+      - account
+      summary: Сменить пароль
+      operationId: post_account_password
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: Требует текущий пароль. После смены все прочие сессии пользователя отзываются.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PasswordChangeForm'
+      security:
+      - cookieAuth: []
+  /account/logout-all:
+    post:
+      tags:
+      - account
+      summary: Выйти на всех устройствах
+      operationId: post_account_logout-all
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: Отзывает все сессии пользователя, включая текущую.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CsrfOnlyForm'
+      security:
+      - cookieAuth: []
+  /account/orders/{public_id}:
+    get:
+      tags:
+      - account
+      summary: Своя заявка
+      operationId: get_account_orders_public_id
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: 'Карточка заявки. Доступна только владельцу: фильтр по `user_id` стоит внутри SQL-запроса,
+        поэтому чужой `public_id` даёт 404 (защита от IDOR).'
+      parameters:
+      - name: public_id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Публичный номер заявки, например BK-1A2B3C4D
+      security:
+      - cookieAuth: []
+  /account/orders/{public_id}/cancel:
+    post:
+      tags:
+      - account
+      summary: Отменить свою заявку
+      operationId: post_account_orders_public_id_cancel
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: Отмена разрешена только пока заявка в статусе `new`. Если администратор уже взял её
+        в работу, вернётся редирект с сообщением «отмена недоступна».
+      parameters:
+      - name: public_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CsrfOnlyForm'
+      security:
+      - cookieAuth: []
+  /account/2fa/setup:
+    get:
+      tags:
+      - account
+      summary: Настройка 2FA
+      operationId: get_account_2fa_setup
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      description: Показывает секрет и QR-код для приложения-аутентификатора. Секрет хранится в БД в открытом
+        виде только до подтверждения — после включения 2FA он нужен для проверки кодов.
+      security:
+      - cookieAuth: []
+  /account/2fa/qr.png:
+    get:
+      tags:
+      - account
+      summary: QR-код для 2FA
+      operationId: get_account_2fa_qr.png
+      responses:
+        '200':
+          description: PNG-изображение
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: PNG с `otpauth://`-ссылкой. После включения 2FA отдаёт 404 — секрет больше не раскрывается.
+      security:
+      - cookieAuth: []
+  /account/2fa/enable:
+    post:
+      tags:
+      - account
+      summary: Включить 2FA
+      operationId: post_account_2fa_enable
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: Проверяет код из приложения и включает второй фактор. В ответ выдаются 10 одноразовых
+        резервных кодов (в БД лежат только их SHA-256).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TwoFactorCodeForm'
+      security:
+      - cookieAuth: []
+  /account/2fa/disable:
+    post:
+      tags:
+      - account
+      summary: Выключить 2FA
+      operationId: post_account_2fa_disable
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: Требует и пароль, и действующий код — одной украденной сессии недостаточно.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TwoFactorDisableForm'
+      security:
+      - cookieAuth: []
+  /account/2fa/backup-codes:
+    post:
+      tags:
+      - account
+      summary: Перевыпустить резервные коды
+      operationId: post_account_2fa_backup-codes
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: Генерирует новый набор из 10 кодов, старые перестают работать.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TwoFactorCodeForm'
+      security:
+      - cookieAuth: []
+  /admin:
+    get:
+      tags:
+      - admin
+      summary: Дашборд
+      operationId: get_admin
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      description: 'Сводка: количество заявок по статусам, товары, пользователи, последние события аудита.'
+      security:
+      - cookieAuth: []
+  /admin/products:
+    get:
+      tags:
+      - admin
+      summary: Список товаров
+      operationId: get_admin_products
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      description: Все товары, включая снятые с продажи.
+      security:
+      - cookieAuth: []
+  /admin/products/new:
+    get:
+      tags:
+      - admin
+      summary: Форма нового товара
+      operationId: get_admin_products_new
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      security:
+      - cookieAuth: []
+    post:
+      tags:
+      - admin
+      summary: Создать товар
+      operationId: post_admin_products_new
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: Цена принимается строкой и парсится через Decimal (не float), хранится в копейках.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AdminProductForm'
+      security:
+      - cookieAuth: []
+  /admin/products/{product_id}/edit:
+    get:
+      tags:
+      - admin
+      summary: Форма редактирования товара
+      operationId: get_admin_products_product_id_edit
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      parameters:
+      - name: product_id
+        in: path
+        required: true
+        schema:
+          type: integer
+      security:
+      - cookieAuth: []
+    post:
+      tags:
+      - admin
+      summary: Обновить товар
+      operationId: post_admin_products_product_id_edit
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      parameters:
+      - name: product_id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AdminProductForm'
+      security:
+      - cookieAuth: []
+  /admin/products/{product_id}/delete:
+    post:
+      tags:
+      - admin
+      summary: Снять товар с продажи
+      operationId: post_admin_products_product_id_delete
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: 'Мягкое удаление: запись остаётся в БД, чтобы не разрушить историю заявок. Требует
+        подтверждения паролем (step-up) — окно действует 10 минут. **Требует step-up:** окно подтверждения
+        паролем, 10 минут.'
+      parameters:
+      - name: product_id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CsrfOnlyForm'
+      security:
+      - cookieAuth: []
+  /admin/orders:
+    get:
+      tags:
+      - admin
+      summary: Список заявок
+      operationId: get_admin_orders
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      description: Все заявки посетителей с фильтром по статусу — здесь администратор видит то, что отправили
+        посетители.
+      parameters:
+      - name: status
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: &id002
+          - new
+          - confirmed
+          - baking
+          - ready
+          - done
+          - cancelled
+        description: Фильтр по статусу
+      security:
+      - cookieAuth: []
+  /admin/orders/{order_id}:
+    get:
+      tags:
+      - admin
+      summary: Карточка заявки
+      operationId: get_admin_orders_order_id
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: Позиции, суммы, комментарий посетителя и форма смены статуса.
+      parameters:
+      - name: order_id
+        in: path
+        required: true
+        schema:
+          type: integer
+      security:
+      - cookieAuth: []
+  /admin/orders/{order_id}/status:
+    post:
+      tags:
+      - admin
+      summary: Сменить статус заявки
+      operationId: post_admin_orders_order_id_status
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: 'Вторая половина главного сценария. Разрешены только переходы из `ORDER_TRANSITIONS`:
+        new → confirmed|cancelled, confirmed → baking|cancelled, baking → ready|cancelled, ready → done|cancelled,
+        done и cancelled — конечные. Попытка прыгнуть через шаг отклоняется, событие пишется в аудит.'
+      parameters:
+      - name: order_id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AdminOrderStatusForm'
+      security:
+      - cookieAuth: []
+  /admin/users:
+    get:
+      tags:
+      - admin
+      summary: Список пользователей
+      operationId: get_admin_users
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      security:
+      - cookieAuth: []
+  /admin/users/{user_id}:
+    post:
+      tags:
+      - admin
+      summary: Изменить роль или заблокировать
+      operationId: post_admin_users_user_id
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: Требует step-up. Снять роль с самого себя нельзя — иначе можно остаться без администратора.
+        При блокировке все сессии пользователя отзываются. **Требует step-up:** окно подтверждения паролем,
+        10 минут.
+      parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/AdminUserForm'
+      security:
+      - cookieAuth: []
+  /admin/audit:
+    get:
+      tags:
+      - admin
+      summary: Журнал аудита
+      operationId: get_admin_audit
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      description: Кто, что, когда и с какого IP. Отказы в доступе пишутся тоже — отдельным коммитом,
+        чтобы событие не потерялось при откате транзакции.
+      security:
+      - cookieAuth: []
+  /admin/confirm:
+    get:
+      tags:
+      - admin
+      summary: Подтверждение паролем (step-up)
+      operationId: get_admin_confirm
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      description: Страница повторного ввода пароля для опасных операций.
+      security:
+      - cookieAuth: []
+    post:
+      tags:
+      - admin
+      summary: Подтвердить паролем
+      operationId: post_admin_confirm
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: Открывает окно step-up на 10 минут. Без него опасные операции недоступны.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ConfirmPasswordForm'
+      security:
+      - cookieAuth: []
+  /healthz:
+    get:
+      tags:
+      - service
+      summary: Проверка живости
+      operationId: get_healthz
+      responses:
+        '200':
+          description: Успех
+          content:
+            text/plain:
+              schema:
+                type: string
+      description: Возвращает `ok` обычным текстом. Используется балансировщиком и systemd.
+      security: []
+components:
+  schemas:
+    RegisterForm:
+      additionalProperties: false
+      properties:
+        email:
+          maxLength: 254
+          minLength: 3
+          type: string
+          description: 'e-mail; нормализуется: trim + нижний регистр'
+        display_name:
+          maxLength: 80
+          minLength: 2
+          type: string
+          description: имя, 2…80 символов
+        password:
+          maxLength: 256
+          minLength: 1
+          type: string
+          description: 'политика: ≥10 символов, не из словаря, не равен e-mail'
+        password2:
+          maxLength: 256
+          minLength: 1
+          type: string
+          description: повтор пароля
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      - email
+      - display_name
+      - password
+      - password2
+      type: object
+    LoginForm:
+      additionalProperties: false
+      properties:
+        email:
+          maxLength: 254
+          minLength: 1
+          type: string
+          description: e-mail
+        password:
+          maxLength: 256
+          minLength: 1
+          type: string
+          description: пароль
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      - email
+      - password
+      type: object
+    ProfileForm:
+      additionalProperties: false
+      properties:
+        display_name:
+          maxLength: 80
+          minLength: 2
+          type: string
+          description: новое отображаемое имя
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      - display_name
+      type: object
+    PasswordChangeForm:
+      additionalProperties: false
+      properties:
+        current_password:
+          maxLength: 256
+          minLength: 1
+          type: string
+          description: текущий пароль
+        new_password:
+          maxLength: 256
+          minLength: 1
+          type: string
+          description: новый пароль
+        new_password2:
+          maxLength: 256
+          minLength: 1
+          type: string
+          description: повтор нового пароля
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      - current_password
+      - new_password
+      - new_password2
+      type: object
+    AdminProductForm:
+      additionalProperties: false
+      properties:
+        name:
+          maxLength: 120
+          minLength: 2
+          type: string
+          description: название, 2…120 символов
+        slug:
+          maxLength: 80
+          minLength: 2
+          type: string
+          description: латиница в нижнем регистре, цифры и дефис
+        description:
+          default: ''
+          maxLength: 2000
+          type: string
+          description: описание, до 2000 символов, переносы строк разрешены
+        price:
+          maxLength: 16
+          minLength: 1
+          type: string
+          description: 'цена в Br строкой: «2,45» или «2.45», максимум 2 знака после запятой'
+        stock:
+          maximum: 9999
+          minimum: 0
+          type: integer
+          description: остаток на складе, 0…9999
+        is_active:
+          default: false
+          type: boolean
+          description: показывать на витрине
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      - name
+      - slug
+      - price
+      - stock
+      type: object
+    AdminOrderStatusForm:
+      additionalProperties: false
+      properties:
+        status:
+          maxLength: 16
+          minLength: 1
+          type: string
+          description: новый статус; допустимые переходы — см. описание операции
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      - status
+      type: object
+    AdminUserForm:
+      additionalProperties: false
+      properties:
+        role:
+          maxLength: 16
+          minLength: 1
+          type: string
+          description: роль пользователя
+        is_active:
+          default: false
+          type: boolean
+          description: false — заблокировать вход
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      - role
+      type: object
+    OrderForm:
+      type: object
+      additionalProperties:
+        type: string
+      description: 'Динамическая форма: по одному полю `qty_<product_id>` на выбранную позицию (значение
+        1…99, пустое или «0» — позиция пропускается), плюс `comment` и `csrf_token`. Любые другие ключи
+        игнорируются.'
+      properties:
+        comment:
+          type: string
+          maxLength: 500
+          description: Комментарий к заявке
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      example:
+        qty_1: '2'
+        qty_3: '1'
+        comment: К 18:00
+        csrf_token: '...'
+    CsrfOnlyForm:
+      type: object
+      description: 'Операция без собственных полей: нужен только CSRF-токен.'
+      properties:
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      additionalProperties: false
+    TwoFactorLoginForm:
+      type: object
+      properties:
+        code:
+          type: string
+          description: 6 цифр из приложения-аутентификатора либо резервный код `A1B2-C3D4`
+          minLength: 6
+          maxLength: 9
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - code
+      - csrf_token
+      additionalProperties: false
+    TwoFactorCodeForm:
+      type: object
+      properties:
+        code:
+          type: string
+          description: 6-значный TOTP-код
+          minLength: 6
+          maxLength: 6
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - code
+      - csrf_token
+      additionalProperties: false
+    TwoFactorDisableForm:
+      type: object
+      properties:
+        password:
+          type: string
+          description: Текущий пароль
+        code:
+          type: string
+          description: Действующий TOTP-код
+          minLength: 6
+          maxLength: 6
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - password
+      - code
+      - csrf_token
+      additionalProperties: false
+    ConfirmPasswordForm:
+      type: object
+      properties:
+        password:
+          type: string
+          description: Пароль администратора
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - password
+      - csrf_token
+      additionalProperties: false
+    Product:
+      type: object
+      properties:
+        slug:
+          type: string
+          example: hleb-borodinskiy
+        name:
+          type: string
+          example: Хлеб бородинский
+        description:
+          type: string
+        price_cents:
+          type: integer
+          description: 'Цена в копейках: деньги хранятся целыми'
+          example: 245
+        price_byn:
+          type: string
+          description: Цена для показа
+          example: '2.45'
+        currency:
+          type: string
+          enum:
+          - BYN
+        stock:
+          type: integer
+          minimum: 0
+          example: 40
+        in_stock:
+          type: boolean
+        image_url:
+          type:
+          - string
+          - 'null'
+          example: /static/img/hleb-borodinskiy.jpg
+      required:
+      - slug
+      - name
+      - price_cents
+      - price_byn
+      - currency
+      - stock
+      - in_stock
+    ProductList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Product'
+        total:
+          type: integer
+          description: Всего активных товаров
+        limit:
+          type: integer
+        offset:
+          type: integer
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          example: not_found
+        detail:
+          type: string
+          example: Товар не найден
+      required:
+      - error
+      - detail
+    OrderStatus:
+      type: string
+      enum: *id002
+    Role:
+      type: string
+      enum:
+      - user
+      - admin
+  responses:
+    Redirect:
+      description: Редирект. PRG после успешной формы, либо отправка на `/login` (нет сессии) или на `/admin/confirm`
+        (истекло окно step-up).
+      headers:
+        Location:
+          schema:
+            type: string
+          description: Куда перейти
+    BadRequest:
+      description: Некорректные данные. Сообщение человеческое, без внутренних деталей и stack trace.
+      content:
+        text/html:
+          schema:
+            type: string
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: 'Отклонено проверкой безопасности: нет или протух CSRF-токен, не тот Origin/Sec-Fetch-Site,
+        либо не хватает прав.'
+      content:
+        text/html:
+          schema:
+            type: string
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Объект не найден или недоступен текущему пользователю. Отсутствие прав тоже отдаётся
+        как 404 — чтобы не подтверждать существование объекта.
+      content:
+        text/html:
+          schema:
+            type: string
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Слишком много попыток. Заголовок `Retry-After` содержит паузу в секундах.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        text/html:
+          schema:
+            type: string
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: sid
+      description: Сессионная cookie. В продакшене имя `__Host-sid` и флаг `Secure`.

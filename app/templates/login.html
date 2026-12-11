@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Вход — {{ site_name }}{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <h1>Вход</h1>
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+  <form method="post" action="/login" autocomplete="on">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next or '' }}">
+    <label>E-mail
+      <input type="email" name="email" required maxlength="254" autocomplete="username"
+             value="{{ form.email if form else '' }}">
+    </label>
+    <label>Пароль
+      <input type="password" name="password" required maxlength="256" autocomplete="current-password">
+    </label>
+    <button type="submit" class="primary">Войти</button>
+  </form>
+  <p class="muted small">Нет аккаунта? <a href="/register">Зарегистрироваться</a></p>
+</section>
+{% endblock %}

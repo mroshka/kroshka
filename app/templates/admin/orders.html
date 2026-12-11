@@ -1,0 +1,45 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_content %}
+<h1>Заказы <span class="muted small">({{ total }})</span></h1>
+
+<form method="get" action="{{ admin_base }}/orders" class="order-box">
+  <label class="grow">Фильтр по статусу
+    <select name="status">
+      <option value="">все</option>
+      {% for s in statuses %}
+        <option value="{{ s }}" {% if status_filter == s %}selected{% endif %}>{{ status_labels[s] }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Показать</button>
+</form>
+
+<table>
+  <thead><tr><th>Номер</th><th>Клиент</th><th>Позиции</th><th>Сумма</th><th>Статус</th><th>Создан</th></tr></thead>
+  <tbody>
+  {% for o in orders %}
+    <tr>
+      <td><a href="{{ admin_base }}/orders/{{ o.id }}">{{ o.public_id }}</a></td>
+      <td>{{ o.user.email if o.user else '—' }}</td>
+      <td class="small">
+        {% for i in o.items %}{{ i.product_name }} × {{ i.qty }}{% if not loop.last %}, {% endif %}{% endfor %}
+      </td>
+      <td>{{ money(o.total_cents) }} Br</td>
+      <td><span class="badge st-{{ o.status }}">{{ status_labels[o.status] }}</span></td>
+      <td class="small">{{ o.created_at.strftime('%d.%m.%Y %H:%M') }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6" class="muted">Заказов нет</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if pages > 1 %}
+<nav class="pager">
+  {% for n in range(1, pages + 1) %}
+    <a href="{{ admin_base }}/orders?p={{ n }}{% if status_filter %}&status={{ status_filter }}{% endif %}"
+       class="{{ 'active' if n == page_no else '' }}">{{ n }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+{% endblock %}

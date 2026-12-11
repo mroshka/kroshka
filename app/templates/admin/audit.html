@@ -1,0 +1,39 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_content %}
+<h1>Журнал безопасности <span class="muted small">({{ total }})</span></h1>
+
+<form method="get" action="{{ admin_base }}/audit" class="order-box">
+  <label class="grow">Событие (например, login.fail)
+    <input type="text" name="event" maxlength="64" value="{{ event_filter }}">
+  </label>
+  <button type="submit">Фильтр</button>
+</form>
+
+<table class="small">
+  <thead><tr><th>Время</th><th>Событие</th><th>Итог</th><th>Кто</th><th>IP</th><th>Объект</th><th>Детали</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr class="out-{{ r.outcome }}">
+      <td>{{ r.ts.strftime('%d.%m %H:%M:%S') }}</td>
+      <td>{{ r.event }}</td>
+      <td>{{ r.outcome }}</td>
+      <td>{{ r.actor_email or (r.actor_user_id or '—') }}</td>
+      <td>{{ r.ip }}</td>
+      <td>{{ r.target }}</td>
+      <td class="muted">{{ r.detail }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7" class="muted">Пусто</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if pages > 1 %}
+<nav class="pager">
+  {% for n in range(1, pages + 1) %}
+    <a href="{{ admin_base }}/audit?p={{ n }}{% if event_filter %}&event={{ event_filter }}{% endif %}"
+       class="{{ 'active' if n == page_no else '' }}">{{ n }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+{% endblock %}

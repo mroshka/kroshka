@@ -1,0 +1,79 @@
+"""HTTP-заголовки безопасности, request-id и «второй эшелон» CSRF.
+
+Почему middleware, а не только Depends: если разработчик забудет повесить
+зависимость на новый роут, Origin-проверка всё равно сработает.
+"""
+from __future__ import annotations
+
+import uuid
+
+from fastapi import Request
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
+
+from .config import settings
+
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        request.state.request_id = uuid.uuid4().hex
+        request.state.csp_nonce = uuid.uuid4().hex
+
+        # --- эшелон №2 против CSRF: проверяем метаданные запроса до тела ---
+        if request.method not in SAFE_METHODS:
+            site = (request.headers.get("sec-fetch-site") or "").lower()
+            origin = request.headers.get("origin")
+            bad = False
+            if site and site not in ("same-origin", "none"):
+                bad = True
+            if origin:
+                from .deps import same_origin
+
+                if not same_origin(request, origin):
+                    bad = True
+            if bad:
+                return Response("CSRF check failed", status_code=403, media_type="text/plain")
+
+        response: Response = await call_next(request)
+
+        # --- заголовки ---
+        # Никакого JavaScript в проекте -> script-src 'none' закрывает XSS почти полностью.
+        # Если понадобится JS: добавить 'nonce-{request.state.csp_nonce}' в script-src
+        # и атрибут nonce на тег <script>.
+        csp = (
+            "default-src 'self'; "
+            "script-src 'none'; "
+            "style-src 'self'; "
+            "img-src 'self' data:; "
+            "font-src 'self'; "
+            "connect-src 'self'; "
+            "object-src 'none'; "
+            "media-src 'none'; "
+            "frame-ancestors 'none'; "
+            "base-uri 'none'; "
+            "form-action 'self'"
+        )
+        if settings.is_prod:
+            csp += "; upgrade-insecure-requests"
+
+        response.headers["Content-Security-Policy"] = csp
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=(), payment=(), usb=()"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
+        # HTML не кэшируем: страницы содержат CSRF-токены и персональные данные.
+        if response.headers.get("content-type", "").startswith("text/html") and "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store, must-revalidate"
+        response.headers["X-Request-ID"] = request.state.request_id
+        # Скрываем версию/имя сервера: меньше информации для фингерпринтинга.
+        response.headers["Server"] = "bakery"
+
+        if settings.is_prod:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
+        return response

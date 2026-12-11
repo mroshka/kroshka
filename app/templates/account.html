@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Кабинет — {{ site_name }}{% endblock %}
+{% block content %}
+<h1>Здравствуйте, {{ user.display_name }}</h1>
+<p class="muted">{{ user.email }}</p>
+
+<section class="panel">
+  <h2>Профиль</h2>
+  <form method="post" action="/account/profile" class="order-box">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="grow">Имя
+      <input type="text" name="display_name" value="{{ user.display_name }}" required minlength="2" maxlength="80">
+    </label>
+    <button type="submit" class="primary">Сохранить</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Смена пароля</h2>
+  <form method="post" action="/account/password">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Текущий пароль
+      <input type="password" name="current_password" required maxlength="256" autocomplete="current-password">
+    </label>
+    <label>Новый пароль
+      <input type="password" name="new_password" required minlength="10" maxlength="128" autocomplete="new-password">
+    </label>
+    <label>Новый пароль ещё раз
+      <input type="password" name="new_password2" required minlength="10" maxlength="128" autocomplete="new-password">
+    </label>
+    <button type="submit" class="primary">Изменить пароль</button>
+  </form>
+  <form method="post" action="/account/logout-all" class="mt">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="danger">Завершить все сессии</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Двухфакторная аутентификация</h2>
+  {% if user.totp_enabled %}
+    <p>
+      <span class="badge st-ready">включена</span>
+      Подтверждена {{ user.totp_confirmed_at.strftime('%d.%m.%Y') if user.totp_confirmed_at else '—' }}.
+      При входе потребуется код из приложения-аутентификатора.
+    </p>
+    <div class="two">
+      <form method="post" action="/account/2fa/backup-codes">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Пароль для новых резервных кодов
+          <input type="password" name="password" required maxlength="256" autocomplete="current-password">
+        </label>
+        <button type="submit">Перевыпустить резервные коды</button>
+      </form>
+
+      <form method="post" action="/account/2fa/disable">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Пароль
+          <input type="password" name="password" required maxlength="256" autocomplete="current-password">
+        </label>
+        <label>Текущий код из приложения
+          <input type="text" name="code" required inputmode="numeric" maxlength="9"
+                 autocomplete="one-time-code" placeholder="123 456">
+        </label>
+        <button type="submit" class="danger">Отключить</button>
+      </form>
+    </div>
+  {% else %}
+    <p>
+      <span class="badge st-new">выключена</span>
+      Вход защищён только паролем. Включите второй фактор — при входе дополнительно
+      понадобится код из приложения-аутентификатора.
+    </p>
+    <p class="mt"><a class="button primary" href="/account/2fa/setup">Включить второй фактор</a></p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Мои заказы</h2>
+  {% if orders %}
+  <table>
+    <thead><tr><th>Номер</th><th>Дата</th><th>Позиции</th><th>Сумма</th><th>Статус</th></tr></thead>
+    <tbody>
+      {% for o in orders %}
+      <tr>
+        <td><a href="/account/orders/{{ o.public_id }}">{{ o.public_id }}</a></td>
+        <td>{{ o.created_at.strftime('%d.%m.%Y %H:%M') }}</td>
+        <td>
+          {% for i in o.items %}{{ i.product_name }} × {{ i.qty }}{% if not loop.last %}, {% endif %}{% endfor %}
+        </td>
+        <td>{{ money(o.total_cents) }} Br</td>
+        <td><span class="badge st-{{ o.status }}">{{ status_labels[o.status] }}</span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Заказов пока нет. <a href="/">Выбрать выпечку</a></p>
+  {% endif %}
+</section>
+{% endblock %}

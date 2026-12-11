@@ -1,0 +1,632 @@
+"""Генерация описания API: `openapi.json` и `openapi.yaml` в корне проекта.
+
+Почему свой генератор, а не `app.openapi()`:
+    FastAPI строит схему из сигнатур функций. У нас формы читаются вручную
+    (`await request.form()`), поэтому автосхема выходит пустой: без тел запросов,
+    с ответами `application/json`, которых на самом деле нет, и без описаний.
+    Здесь схема описана явно, а тест `tests/test_openapi.py` сверяет её с
+    реальными маршрутами приложения — разъехаться они не могут.
+
+Запуск:
+    .venv/bin/python -m scripts.dump_openapi
+"""
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app.models import ORDER_STATUSES, ROLES  # noqa: E402
+from app.schemas import (  # noqa: E402
+    AdminOrderStatusForm,
+    AdminProductForm,
+    AdminUserForm,
+    LoginForm,
+    PasswordChangeForm,
+    ProfileForm,
+    RegisterForm,
+)
+
+SERVER_URL = "http://127.0.0.1:8000"
+OUT_JSON = ROOT / "openapi.json"
+OUT_YAML = ROOT / "openapi.yaml"
+
+# ---------------------------------------------------------------------------
+# Модели форм: JSON Schema берём из pydantic, чтобы ограничения не разъезжались
+# с кодом (min_length, ge/le, extra="forbid" → additionalProperties: false).
+# ---------------------------------------------------------------------------
+FORM_MODELS = {
+    "RegisterForm": RegisterForm,
+    "LoginForm": LoginForm,
+    "ProfileForm": ProfileForm,
+    "PasswordChangeForm": PasswordChangeForm,
+    "AdminProductForm": AdminProductForm,
+    "AdminOrderStatusForm": AdminOrderStatusForm,
+    "AdminUserForm": AdminUserForm,
+}
+
+FIELD_HINTS: dict[tuple[str, str], str] = {
+    ("RegisterForm", "email"): "e-mail; нормализуется: trim + нижний регистр",
+    ("RegisterForm", "display_name"): "имя, 2…80 символов",
+    ("RegisterForm", "password"): "политика: ≥10 символов, не из словаря, не равен e-mail",
+    ("RegisterForm", "password2"): "повтор пароля",
+    ("LoginForm", "email"): "e-mail",
+    ("LoginForm", "password"): "пароль",
+    ("ProfileForm", "display_name"): "новое отображаемое имя",
+    ("PasswordChangeForm", "current_password"): "текущий пароль",
+    ("PasswordChangeForm", "new_password"): "новый пароль",
+    ("PasswordChangeForm", "new_password2"): "повтор нового пароля",
+    ("AdminProductForm", "name"): "название, 2…120 символов",
+    ("AdminProductForm", "slug"): "латиница в нижнем регистре, цифры и дефис",
+    ("AdminProductForm", "description"): "описание, до 2000 символов, переносы строк разрешены",
+    ("AdminProductForm", "price"): "цена в Br строкой: «2,45» или «2.45», максимум 2 знака после запятой",
+    ("AdminProductForm", "stock"): "остаток на складе, 0…9999",
+    ("AdminProductForm", "is_active"): "показывать на витрине",
+    ("AdminOrderStatusForm", "status"): "новый статус; допустимые переходы — см. описание операции",
+    ("AdminUserForm", "role"): "роль пользователя",
+    ("AdminUserForm", "is_active"): "false — заблокировать вход",
+}
+
+CSRF_PROPERTY = {
+    "type": "string",
+    "description": (
+        "CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). "
+        "Без него любой POST отклоняется с 403."
+    ),
+}
+
+
+def form_schema(name: str) -> dict[str, Any]:
+    schema = FORM_MODELS[name].model_json_schema()
+    schema.pop("title", None)
+    props: dict[str, Any] = schema.setdefault("properties", {})
+    for prop_name, prop in props.items():
+        hint = FIELD_HINTS.get((name, prop_name))
+        if hint:
+            prop["description"] = hint
+        prop.pop("title", None)
+    props["csrf_token"] = dict(CSRF_PROPERTY)
+    required: list[str] = schema.setdefault("required", [])
+    if "csrf_token" not in required:
+        required.insert(0, "csrf_token")
+    return schema
+
+
+# ---------------------------------------------------------------------------
+# Маршруты. Одна запись = одна операция в спецификации.
+# ---------------------------------------------------------------------------
+@dataclass
+class Route:
+    method: str
+    path: str
+    tag: str
+    summary: str
+    description: str = ""
+    body: str | None = None          # имя схемы формы в components.schemas
+    page: bool = False               # 200 → text/html
+    json_schema: str | None = None   # 200 → application/json + $ref
+    redirect: bool = False           # 303
+    auth: str = "none"               # none | user | admin | sudo
+    params: list[dict[str, Any]] = field(default_factory=list)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+HTML_200 = {
+    "description": "HTML-страница (серверный рендеринг, без JavaScript).",
+    "content": {"text/html": {"schema": {"type": "string"}}},
+}
+
+ROUTES: list[Route] = [
+    # ---------------- JSON API ----------------
+    Route(
+        "get", "/api/v1/products", "catalog",
+        "Каталог товаров (JSON)",
+        "Активные товары с постраничной выдачей. Только чтение: эндпоинт не меняет "
+        "состояние, поэтому не требует ни сессии, ни CSRF-токена. Снятые с продажи "
+        "товары не отдаются.",
+        json_schema="ProductList",
+        params=[
+            {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50}, "description": "Размер страницы"},
+            {"name": "offset", "in": "query", "required": False, "schema": {"type": "integer", "minimum": 0, "default": 0}, "description": "Смещение от начала списка"},
+        ],
+        extra={"responses": {"400": {"$ref": "#/components/responses/BadRequest"}}},
+    ),
+    Route(
+        "get", "/api/v1/products/{slug}", "catalog",
+        "Один товар (JSON)",
+        "Товар по slug. Если товара нет или он снят с продажи — 404, как и на витрине.",
+        json_schema="Product",
+        params=[
+            {"name": "slug", "in": "path", "required": True, "schema": {"type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"}, "description": "ЧПУ товара, например hleb-borodinskiy"},
+        ],
+        extra={"responses": {"400": {"$ref": "#/components/responses/BadRequest"}, "404": {"$ref": "#/components/responses/NotFound"}}},
+    ),
+    # ---------------- витрина ----------------
+    Route("get", "/", "shop", "Витрина",
+          "Главная страница: активные товары и форма заявки (корзина на одной странице).",
+          page=True),
+    Route("get", "/product/{slug}", "shop", "Карточка товара",
+          "Подробная страница товара с формой заявки. 404, если товар снят с продажи.",
+          page=True, extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route(
+        "post", "/orders", "shop",
+        "Оформить заявку (главный сценарий)",
+        "Посетитель отправляет заявку: количество по каждой позиции + комментарий. "
+        "Цена и сумма считаются только на сервере из БД — клиент присылает лишь "
+        "`qty_<product_id>`, поэтому подменить цену в запросе невозможно. "
+        "Заявка получает статус `new`, остатки уменьшаются, событие пишется в аудит. "
+        "Дальше её видит и меняет статус администратор.",
+        body="OrderForm", redirect=True, auth="user",
+        extra={"responses": {"429": {"$ref": "#/components/responses/TooManyRequests"}}},
+    ),
+    # ---------------- аутентификация ----------------
+    Route("get", "/register", "auth", "Страница регистрации",
+          "Форма регистрации. Роль всегда `user` — получить `admin` через HTTP невозможно.",
+          page=True),
+    Route(
+        "post", "/register", "auth", "Зарегистрироваться",
+        "Создаёт пользователя с ролью `user`. Ответ одинаковый для занятого и свободного "
+        "e-mail (защита от перечисления аккаунтов), пароль хешируется Argon2id.",
+        body="RegisterForm", redirect=True,
+        extra={"responses": {"429": {"$ref": "#/components/responses/TooManyRequests"}}},
+    ),
+    Route("get", "/login", "auth", "Страница входа", "Форма входа (первый шаг).", page=True),
+    Route(
+        "post", "/login", "auth", "Войти",
+        "Проверяет пару e-mail/пароль. Если у пользователя включена двухфакторная "
+        "аутентификация, создаётся **неподтверждённая** сессия и происходит редирект на "
+        "`/login/2fa`: до ввода кода сессия не даёт доступа ни к чему. "
+        "Есть защита от брутфорса: счётчик попыток по e-mail и по IP, ответ 429 с задержкой.",
+        body="LoginForm", redirect=True,
+        extra={"responses": {"429": {"$ref": "#/components/responses/TooManyRequests"}}},
+    ),
+    Route("get", "/login/2fa", "auth", "Второй фактор: ввод кода",
+          "Страница ввода TOTP-кода. Доступна только при наличии неподтверждённой сессии.",
+          page=True),
+    Route(
+        "post", "/login/2fa", "auth", "Второй фактор: проверить код",
+        "Принимает 6-значный TOTP-код или резервный код вида `A1B2-C3D4`. "
+        "Повторное использование уже принятого кода блокируется (защита от replay). "
+        "Резервный код одноразовый. После успеха сессия повышается: токен и "
+        "CSRF-секрет ротируются.",
+        body="TwoFactorLoginForm", redirect=True,
+        extra={"responses": {"429": {"$ref": "#/components/responses/TooManyRequests"}}},
+    ),
+    Route("post", "/logout", "auth", "Выйти",
+          "Удаляет текущую сессию из БД и стирает cookie.",
+          body="CsrfOnlyForm", redirect=True, auth="user"),
+    # ---------------- кабинет ----------------
+    Route("get", "/account", "account", "Личный кабинет",
+          "Профиль, смена пароля, свои заявки, настройка двухфакторной аутентификации.",
+          page=True, auth="user"),
+    Route("post", "/account/profile", "account", "Изменить имя",
+          "Меняет только `display_name`. Массовое присваивание исключено: `extra=\"forbid\"` "
+          "и явный список полей, поэтому прислать `role=admin` в форме бесполезно.",
+          body="ProfileForm", redirect=True, auth="user"),
+    Route("post", "/account/password", "account", "Сменить пароль",
+          "Требует текущий пароль. После смены все прочие сессии пользователя отзываются.",
+          body="PasswordChangeForm", redirect=True, auth="user"),
+    Route("post", "/account/logout-all", "account", "Выйти на всех устройствах",
+          "Отзывает все сессии пользователя, включая текущую.",
+          body="CsrfOnlyForm", redirect=True, auth="user"),
+    Route("get", "/account/orders/{public_id}", "account", "Своя заявка",
+          "Карточка заявки. Доступна только владельцу: фильтр по `user_id` стоит внутри "
+          "SQL-запроса, поэтому чужой `public_id` даёт 404 (защита от IDOR).",
+          page=True, auth="user",
+          params=[{"name": "public_id", "in": "path", "required": True, "schema": {"type": "string"}, "description": "Публичный номер заявки, например BK-1A2B3C4D"}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("post", "/account/orders/{public_id}/cancel", "account", "Отменить свою заявку",
+          "Отмена разрешена только пока заявка в статусе `new`. Если администратор уже "
+          "взял её в работу, вернётся редирект с сообщением «отмена недоступна».",
+          body="CsrfOnlyForm", redirect=True, auth="user",
+          params=[{"name": "public_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("get", "/account/2fa/setup", "account", "Настройка 2FA",
+          "Показывает секрет и QR-код для приложения-аутентификатора. Секрет хранится в БД "
+          "в открытом виде только до подтверждения — после включения 2FA он нужен для "
+          "проверки кодов.",
+          page=True, auth="user"),
+    Route("get", "/account/2fa/qr.png", "account", "QR-код для 2FA",
+          "PNG с `otpauth://`-ссылкой. После включения 2FA отдаёт 404 — секрет больше не раскрывается.",
+          auth="user",
+          extra={"responses": {"200": {"description": "PNG-изображение", "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}},
+                               "404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("post", "/account/2fa/enable", "account", "Включить 2FA",
+          "Проверяет код из приложения и включает второй фактор. В ответ выдаются "
+          "10 одноразовых резервных кодов (в БД лежат только их SHA-256).",
+          body="TwoFactorCodeForm", page=True, auth="user"),
+    Route("post", "/account/2fa/disable", "account", "Выключить 2FA",
+          "Требует и пароль, и действующий код — одной украденной сессии недостаточно.",
+          body="TwoFactorDisableForm", redirect=True, auth="user"),
+    Route("post", "/account/2fa/backup-codes", "account", "Перевыпустить резервные коды",
+          "Генерирует новый набор из 10 кодов, старые перестают работать.",
+          body="TwoFactorCodeForm", page=True, auth="user"),
+    # ---------------- админ-панель ----------------
+    Route("get", "/admin", "admin", "Дашборд",
+          "Сводка: количество заявок по статусам, товары, пользователи, последние события аудита.",
+          page=True, auth="admin"),
+    Route("get", "/admin/products", "admin", "Список товаров",
+          "Все товары, включая снятые с продажи.", page=True, auth="admin"),
+    Route("get", "/admin/products/new", "admin", "Форма нового товара", "", page=True, auth="admin"),
+    Route("post", "/admin/products/new", "admin", "Создать товар",
+          "Цена принимается строкой и парсится через Decimal (не float), хранится в копейках.",
+          body="AdminProductForm", redirect=True, auth="admin"),
+    Route("get", "/admin/products/{product_id}/edit", "admin", "Форма редактирования товара", "",
+          page=True, auth="admin",
+          params=[{"name": "product_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("post", "/admin/products/{product_id}/edit", "admin", "Обновить товар", "",
+          body="AdminProductForm", redirect=True, auth="admin",
+          params=[{"name": "product_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("post", "/admin/products/{product_id}/delete", "admin", "Снять товар с продажи",
+          "Мягкое удаление: запись остаётся в БД, чтобы не разрушить историю заявок. "
+          "Требует подтверждения паролем (step-up) — окно действует 10 минут.",
+          body="CsrfOnlyForm", redirect=True, auth="sudo",
+          params=[{"name": "product_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("get", "/admin/orders", "admin", "Список заявок",
+          "Все заявки посетителей с фильтром по статусу — здесь администратор видит то, "
+          "что отправили посетители.",
+          page=True, auth="admin",
+          params=[{"name": "status", "in": "query", "required": False, "schema": {"type": "string", "enum": ORDER_STATUSES}, "description": "Фильтр по статусу"}]),
+    Route("get", "/admin/orders/{order_id}", "admin", "Карточка заявки",
+          "Позиции, суммы, комментарий посетителя и форма смены статуса.",
+          page=True, auth="admin",
+          params=[{"name": "order_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("post", "/admin/orders/{order_id}/status", "admin", "Сменить статус заявки",
+          "Вторая половина главного сценария. Разрешены только переходы из "
+          "`ORDER_TRANSITIONS`: new → confirmed|cancelled, confirmed → baking|cancelled, "
+          "baking → ready|cancelled, ready → done|cancelled, done и cancelled — конечные. "
+          "Попытка прыгнуть через шаг отклоняется, событие пишется в аудит.",
+          body="AdminOrderStatusForm", redirect=True, auth="admin",
+          params=[{"name": "order_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("get", "/admin/users", "admin", "Список пользователей", "", page=True, auth="admin"),
+    Route("post", "/admin/users/{user_id}", "admin", "Изменить роль или заблокировать",
+          "Требует step-up. Снять роль с самого себя нельзя — иначе можно остаться без "
+          "администратора. При блокировке все сессии пользователя отзываются.",
+          body="AdminUserForm", redirect=True, auth="sudo",
+          params=[{"name": "user_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("get", "/admin/audit", "admin", "Журнал аудита",
+          "Кто, что, когда и с какого IP. Отказы в доступе пишутся тоже — отдельным "
+          "коммитом, чтобы событие не потерялось при откате транзакции.",
+          page=True, auth="admin"),
+    Route("get", "/admin/confirm", "admin", "Подтверждение паролем (step-up)",
+          "Страница повторного ввода пароля для опасных операций.", page=True, auth="admin"),
+    Route("post", "/admin/confirm", "admin", "Подтвердить паролем",
+          "Открывает окно step-up на 10 минут. Без него опасные операции недоступны.",
+          body="ConfirmPasswordForm", redirect=True, auth="admin"),
+    # ---------------- служебное ----------------
+    Route("get", "/healthz", "service", "Проверка живости",
+          "Возвращает `ok` обычным текстом. Используется балансировщиком и systemd."),
+]
+
+TAGS = [
+    {"name": "catalog", "description": "Публичный JSON API. Только чтение — не меняет данные, не требует сессии и CSRF."},
+    {"name": "shop", "description": "HTML-витрина и оформление заявки. Здесь начинается главный сценарий: посетитель отправляет заявку."},
+    {"name": "auth", "description": "Регистрация, вход, второй фактор, выход. Пароли — Argon2id, сессии — серверные, cookie HttpOnly."},
+    {"name": "account", "description": "Личный кабинет: профиль, пароль, свои заявки, двухфакторная аутентификация. Все операции только над своими данными."},
+    {"name": "admin", "description": "Админ-панель. Каждый маршрут защищён проверкой роли; при её отсутствии возвращается **404, а не 403** — чтобы не подтверждать существование админки. Опасные операции дополнительно требуют step-up."},
+    {"name": "service", "description": "Служебные эндпоинты."},
+]
+
+DESCRIPTION = """\
+Сайт пекарни: витрина, заявки, личный кабинет и админ-панель.
+
+**Как устроен API.** Интерфейс — серверный рендеринг HTML без JavaScript.
+Все изменяющие операции принимают `application/x-www-form-urlencoded`
+(обычная HTML-форма) и отвечают редиректом `303` (паттерн PRG), поэтому
+описаны здесь как form-эндпоинты, а не как JSON.
+
+**CSRF.** Любой `POST` обязан содержать поле `csrf_token` — HMAC-токен,
+привязанный к серверной сессии. Без него ответ `403`. Токен лежит в скрытом
+поле каждой формы; для анонимных форм (вход, регистрация) выпускается
+отдельный подписанный токен.
+
+**Аутентификация.** Cookie `sid` (в продакшене `__Host-sid`): `HttpOnly`,
+`Secure`, `SameSite=Lax`. В БД хранится только `sha256` от токена — украденная
+база не даёт войти. Сессия может быть неподтверждённой (`verified=false`):
+такая сессия не даёт доступа ни к чему, пока не введён второй фактор.
+
+**Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — всё
+перечисленное плюс управление товарами, заявками и пользователями.
+Роль выдаётся только скриптом `scripts/seed.py`, через HTTP — никогда.
+
+**Деньги.** Целое число копеек. Цена и сумма заявки считаются исключительно
+на сервере из БД: клиент присылает только `product_id` и количество.
+
+**Главный сценарий задания.** Посетитель отправляет заявку (`POST /orders`) →
+администратор видит её в `GET /admin/orders` и меняет статус
+(`POST /admin/orders/{order_id}/status`) по конечному автомату
+`new → confirmed → baking → ready → done`, с возможной отменой на любом шаге
+до `done`.
+"""
+
+SECURITY_SCHEMES = {
+    "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "sid",
+        "description": "Сессионная cookie. В продакшене имя `__Host-sid` и флаг `Secure`.",
+    }
+}
+
+
+def build_responses(route: Route) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if route.page:
+        out["200"] = HTML_200
+    if route.json_schema:
+        out["200"] = {
+            "description": "Данные",
+            "content": {"application/json": {"schema": {"$ref": f"#/components/schemas/{route.json_schema}"}}},
+        }
+    if route.method == "get" and not route.page and not route.json_schema:
+        out["200"] = {"description": "Успех", "content": {"text/plain": {"schema": {"type": "string"}}}}
+    if route.redirect:
+        out["303"] = {"$ref": "#/components/responses/Redirect"}
+    if route.auth in ("user", "admin", "sudo"):
+        out.setdefault("303", {"$ref": "#/components/responses/Redirect"})
+    if route.body:
+        out.setdefault("400", {"$ref": "#/components/responses/BadRequest"})
+        out.setdefault("403", {"$ref": "#/components/responses/Forbidden"})
+    out.update(route.extra.get("responses", {}))
+    return out
+
+
+def build_operation(route: Route) -> dict[str, Any]:
+    op: dict[str, Any] = {
+        "tags": [route.tag],
+        "summary": route.summary,
+        "operationId": f"{route.method}_{route.path.strip('/').replace('/', '_').replace('{', '').replace('}', '') or 'root'}",
+        "responses": build_responses(route),
+    }
+    if route.description:
+        op["description"] = route.description
+    if route.params:
+        op["parameters"] = route.params
+    if route.body:
+        op["requestBody"] = {
+            "required": True,
+            "content": {
+                "application/x-www-form-urlencoded": {
+                    "schema": {"$ref": f"#/components/schemas/{route.body}"}
+                }
+            },
+        }
+    if route.auth == "none":
+        op["security"] = []
+    else:
+        op["security"] = [{"cookieAuth": []}]
+        if route.auth == "sudo":
+            op["description"] = (
+                (route.description + " " if route.description else "")
+                + "**Требует step-up:** окно подтверждения паролем, 10 минут."
+            ).strip()
+    return op
+
+
+def build_spec() -> dict[str, Any]:
+    paths: dict[str, dict[str, Any]] = {}
+    for route in ROUTES:
+        paths.setdefault(route.path, {})[route.method] = build_operation(route)
+
+    schemas: dict[str, Any] = {name: form_schema(name) for name in FORM_MODELS}
+
+    schemas["OrderForm"] = {
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+        "description": (
+            "Динамическая форма: по одному полю `qty_<product_id>` на выбранную позицию "
+            "(значение 1…99, пустое или «0» — позиция пропускается), плюс `comment` и "
+            "`csrf_token`. Любые другие ключи игнорируются."
+        ),
+        "properties": {
+            "comment": {"type": "string", "maxLength": 500, "description": "Комментарий к заявке"},
+            "csrf_token": dict(CSRF_PROPERTY),
+        },
+        "required": ["csrf_token"],
+        "example": {"qty_1": "2", "qty_3": "1", "comment": "К 18:00", "csrf_token": "..."},
+    }
+
+    schemas["CsrfOnlyForm"] = {
+        "type": "object",
+        "description": "Операция без собственных полей: нужен только CSRF-токен.",
+        "properties": {"csrf_token": dict(CSRF_PROPERTY)},
+        "required": ["csrf_token"],
+        "additionalProperties": False,
+    }
+
+    schemas["TwoFactorLoginForm"] = {
+        "type": "object",
+        "properties": {
+            "code": {
+                "type": "string",
+                "description": "6 цифр из приложения-аутентификатора либо резервный код `A1B2-C3D4`",
+                "minLength": 6,
+                "maxLength": 9,
+            },
+            "csrf_token": dict(CSRF_PROPERTY),
+        },
+        "required": ["code", "csrf_token"],
+        "additionalProperties": False,
+    }
+
+    schemas["TwoFactorCodeForm"] = {
+        "type": "object",
+        "properties": {
+            "code": {"type": "string", "description": "6-значный TOTP-код", "minLength": 6, "maxLength": 6},
+            "csrf_token": dict(CSRF_PROPERTY),
+        },
+        "required": ["code", "csrf_token"],
+        "additionalProperties": False,
+    }
+
+    schemas["TwoFactorDisableForm"] = {
+        "type": "object",
+        "properties": {
+            "password": {"type": "string", "description": "Текущий пароль"},
+            "code": {"type": "string", "description": "Действующий TOTP-код", "minLength": 6, "maxLength": 6},
+            "csrf_token": dict(CSRF_PROPERTY),
+        },
+        "required": ["password", "code", "csrf_token"],
+        "additionalProperties": False,
+    }
+
+    schemas["ConfirmPasswordForm"] = {
+        "type": "object",
+        "properties": {
+            "password": {"type": "string", "description": "Пароль администратора"},
+            "csrf_token": dict(CSRF_PROPERTY),
+        },
+        "required": ["password", "csrf_token"],
+        "additionalProperties": False,
+    }
+
+    schemas["Product"] = {
+        "type": "object",
+        "properties": {
+            "slug": {"type": "string", "example": "hleb-borodinskiy"},
+            "name": {"type": "string", "example": "Хлеб бородинский"},
+            "description": {"type": "string"},
+            "price_cents": {"type": "integer", "description": "Цена в копейках: деньги хранятся целыми", "example": 245},
+            "price_byn": {"type": "string", "description": "Цена для показа", "example": "2.45"},
+            "currency": {"type": "string", "enum": ["BYN"]},
+            "stock": {"type": "integer", "minimum": 0, "example": 40},
+            "in_stock": {"type": "boolean"},
+            "image_url": {"type": ["string", "null"], "example": "/static/img/hleb-borodinskiy.jpg"},
+        },
+        "required": ["slug", "name", "price_cents", "price_byn", "currency", "stock", "in_stock"],
+    }
+
+    schemas["ProductList"] = {
+        "type": "object",
+        "properties": {
+            "items": {"type": "array", "items": {"$ref": "#/components/schemas/Product"}},
+            "total": {"type": "integer", "description": "Всего активных товаров"},
+            "limit": {"type": "integer"},
+            "offset": {"type": "integer"},
+        },
+        "required": ["items", "total", "limit", "offset"],
+    }
+
+    schemas["Error"] = {
+        "type": "object",
+        "properties": {
+            "error": {"type": "string", "example": "not_found"},
+            "detail": {"type": "string", "example": "Товар не найден"},
+        },
+        "required": ["error", "detail"],
+    }
+
+    schemas["OrderStatus"] = {"type": "string", "enum": ORDER_STATUSES}
+    schemas["Role"] = {"type": "string", "enum": ROLES}
+
+    responses = {
+        "Redirect": {
+            "description": "Редирект. PRG после успешной формы, либо отправка на `/login` "
+                           "(нет сессии) или на `/admin/confirm` (истекло окно step-up).",
+            "headers": {"Location": {"schema": {"type": "string"}, "description": "Куда перейти"}},
+        },
+        "BadRequest": {
+            "description": "Некорректные данные. Сообщение человеческое, без внутренних деталей и stack trace.",
+            "content": {
+                "text/html": {"schema": {"type": "string"}},
+                "application/json": {"schema": {"$ref": "#/components/schemas/Error"}},
+            },
+        },
+        "Forbidden": {
+            "description": "Отклонено проверкой безопасности: нет или протух CSRF-токен, "
+                           "не тот Origin/Sec-Fetch-Site, либо не хватает прав.",
+            "content": {
+                "text/html": {"schema": {"type": "string"}},
+                "application/json": {"schema": {"$ref": "#/components/schemas/Error"}},
+            },
+        },
+        "NotFound": {
+            "description": "Объект не найден или недоступен текущему пользователю. "
+                           "Отсутствие прав тоже отдаётся как 404 — чтобы не подтверждать существование объекта.",
+            "content": {
+                "text/html": {"schema": {"type": "string"}},
+                "application/json": {"schema": {"$ref": "#/components/schemas/Error"}},
+            },
+        },
+        "TooManyRequests": {
+            "description": "Слишком много попыток. Заголовок `Retry-After` содержит паузу в секундах.",
+            "headers": {"Retry-After": {"schema": {"type": "integer"}}},
+            "content": {"text/html": {"schema": {"type": "string"}}},
+        },
+    }
+
+    return {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Пекарня «Крошка» — API",
+            "version": "1.0.0",
+            "description": DESCRIPTION,
+            "license": {"name": "Учебный проект"},
+        },
+        "servers": [
+            {"url": SERVER_URL, "description": "Локальный запуск (по умолчанию)"},
+            {"url": "https://bakery.example.by", "description": "Продакшен за Nginx (пример)"},
+        ],
+        "tags": TAGS,
+        "paths": paths,
+        "components": {
+            "schemas": schemas,
+            "responses": responses,
+            "securitySchemes": SECURITY_SCHEMES,
+        },
+    }
+
+
+def _yaml_dump(spec: dict[str, Any]) -> str:
+    """YAML с блочными строками: описания читаются глазами, а не через пустую строку."""
+    import yaml
+
+    class LiteralDumper(yaml.SafeDumper):
+        pass
+
+    def _represent_str(dumper: yaml.SafeDumper, data: str):
+        # Многострочный текст — литеральным блоком "|", остальное — как обычно.
+        style = "|" if "\n" in data else None
+        return dumper.represent_scalar("tag:yaml.org,2002:str", data, style=style)
+
+    LiteralDumper.add_representer(str, _represent_str)
+    return yaml.dump(
+        spec,
+        Dumper=LiteralDumper,
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
+        width=100,
+    )
+
+
+def main() -> int:
+    spec = build_spec()
+
+    OUT_JSON.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"записан {OUT_JSON.relative_to(ROOT)}: {len(spec['paths'])} путей")
+
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        print("PyYAML не установлен — openapi.yaml пропущен (JSON уже записан)")
+        return 0
+
+    OUT_YAML.write_text(_yaml_dump(spec), encoding="utf-8")
+    print(f"записан {OUT_YAML.relative_to(ROOT)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,46 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_content %}
+<h1>Пользователи <span class="muted small">({{ total }})</span></h1>
+
+<table>
+  <thead><tr><th>ID</th><th>E-mail</th><th>Имя</th><th>Роль</th><th>Активен</th><th>Создан</th><th>Изменить</th></tr></thead>
+  <tbody>
+  {% for u in users %}
+    <tr>
+      <td>{{ u.id }}</td>
+      <td>{{ u.email }}</td>
+      <td>{{ u.display_name }}</td>
+      <td><span class="badge">{{ u.role }}</span></td>
+      <td>{{ 'да' if u.is_active else 'нет' }}</td>
+      <td class="small">{{ u.created_at.strftime('%d.%m.%Y') }}</td>
+      <td>
+        {% if u.id == admin.id %}
+          <span class="muted small">это вы</span>
+        {% else %}
+        <form method="post" action="{{ admin_base }}/users/{{ u.id }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <select name="role">
+            <option value="user" {% if u.role == 'user' %}selected{% endif %}>user</option>
+            <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>admin</option>
+          </select>
+          <label class="check small">
+            <input type="checkbox" name="is_active" {% if u.is_active %}checked{% endif %}> активен
+          </label>
+          <button type="submit" class="link">Сохранить</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if pages > 1 %}
+<nav class="pager">
+  {% for n in range(1, pages + 1) %}
+    <a href="{{ admin_base }}/users?p={{ n }}" class="{{ 'active' if n == page_no else '' }}">{{ n }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+<p class="muted small">Изменение роли и блокировка требуют повторного ввода пароля.</p>
+{% endblock %}
