@@ -14,6 +14,7 @@
 # Запуск:
 #   ./tunnel.sh              поднять туннель (Ctrl+C — закрыть)
 #   ./tunnel.sh --link       показать текущую ссылку
+#   ./tunnel.sh --history    когда и на что менялся домен
 #   ./tunnel.sh --ssh        принудительно ssh-движок
 #   ./tunnel.sh --cloudflare принудительно cloudflared
 #
@@ -32,15 +33,35 @@ if [ "$FORCE" = "--link" ]; then
   exit 0
 fi
 
+if [ "$FORCE" = "--history" ]; then
+  if [ -s "logs/tunnel-links.log" ]; then
+    echo "История ссылок (когда менялся домен):"
+    cat "logs/tunnel-links.log"
+    echo
+    echo "Всего смен: $(wc -l < "logs/tunnel-links.log" | tr -d ' ')"
+  else
+    echo "История пуста — журнал ведётся с этого запуска."
+  fi
+  exit 0
+fi
+
 if ! lsof -ti "tcp:$PORT" >/dev/null 2>&1; then
   echo "Сайт не запущен на порту $PORT."
   echo "Сначала: ./autostart.sh restart   (или ./run.sh в отдельном окне)"
   exit 1
 fi
 
+LINK_LOG="logs/tunnel-links.log"
+
 save_link() {
   local url="$1"
   [ -n "$url" ] || return 0
+  # Пишем историю: по ней видно, как часто сервис меняет домен на самом деле,
+  # а не «примерно». Один и тот же адрес повторно не логируем.
+  mkdir -p logs
+  if [ "$(cat "$LINK_FILE" 2>/dev/null)" != "$url" ]; then
+    printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$url" >> "$LINK_LOG"
+  fi
   printf '%s\n' "$url" > "$LINK_FILE"
   echo
   echo "======================================================"

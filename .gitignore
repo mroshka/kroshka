@@ -35,3 +35,6 @@ htmlcov/
 
 # бинарник туннеля (19 МБ) — ставится локально, не в git
 tools/cloudflared
+
+# журнал смены туннельных ссылок
+logs/tunnel-links.log
