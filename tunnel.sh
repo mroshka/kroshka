@@ -1,26 +1,33 @@
 #!/usr/bin/env bash
-# Публичная ссылка на сайт. Два движка, выбирается автоматически:
+# Публичная ссылка на сайт. Два движка:
 #
-#   1) cloudflared (tools/cloudflared) — домен *.trycloudflare.com.
-#      Не требует аккаунта, домен НЕ меняется, пока процесс жив.
-#   2) ssh + localhost.run — ничего не устанавливать, но бесплатный тариф
-#      сам меняет домен («This domain periodically rotates to a new one»).
+#   1) ssh + localhost.run — основной. Ничего устанавливать не нужно, работает
+#      с любой сети. Минус: бесплатный тариф сам меняет домен
+#      («This domain periodically rotates to a new one»).
+#   2) cloudflared (tools/cloudflared) — домен *.trycloudflare.com, не меняется,
+#      пока жив процесс. У нас недоступен: провайдер сбрасывает
+#      POST api.trycloudflare.com/tunnel, поэтому включается только вручную
+#      флагом --cloudflare.
 #
-# Движок выбирается по факту, а не по наличию файла: cloudflared умеет быть
-# установленным, но бесполезным, если сеть режет api.trycloudflare.com
-# (у нас именно так — TCP проходит, а POST /tunnel сбрасывается). Поэтому
-# первая неудача cloudflared сразу переключает на ssh, без вечного рестарта.
+# Проверено на этом подключении: ngrok отвечает ERR_NGROK_9040 (IP не
+# обслуживается), cloudflared — connection reset, localtunnel игнорирует
+# --subdomain и выдаёт случайное имя. Живой остаётся только localhost.run.
 #
 # Запуск:
 #   ./tunnel.sh              поднять туннель (Ctrl+C — закрыть)
 #   ./tunnel.sh --link       показать текущую ссылку
 #   ./tunnel.sh --history    когда и на что менялся домен
-#   ./tunnel.sh --ssh        принудительно ssh-движок
+#   ./tunnel.sh --ssh        принудительно ssh-движок (он же по умолчанию)
 #   ./tunnel.sh --cloudflare принудительно cloudflared
 #
 # Ссылка всегда пишется в ТУННЕЛЬ-ССЫЛКА.txt (в git не попадает).
 set -uo pipefail
 cd "$(dirname "$0")"
+
+# Прокси-переменные ломают туннели: cloudflared (Go) читает HTTPS_PROXY и
+# уходит в чужой прокси, ngrok на free-тарифе вообще отказывается работать
+# с прокси (ERR_NGROK_9009). Для ssh и cloudflared нужен прямой выход.
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy 2>/dev/null || true
 
 PORT="${PORT:-8000}"
 LINK_FILE="ТУННЕЛЬ-ССЫЛКА.txt"
@@ -129,7 +136,11 @@ start_ssh() {
   echo "Остановить: Ctrl+C"
   echo
 
+  # Порт 22 обязателен: на 443 localhost.run ssh не принимает (проверено —
+  # «Connection closed»). Если сеть режет 22, туннель не поднимется:
+  # раздайте интернет с телефона и запустите снова.
   ssh -o StrictHostKeyChecking=accept-new \
+      -o ConnectTimeout=15 \
       -o ServerAliveInterval=20 \
       -o ServerAliveCountMax=3 \
       -o ExitOnForwardFailure=yes \
@@ -139,6 +150,10 @@ start_ssh() {
       *".lhr.life"*)
         found=$(printf '%s' "$line" | grep -oE 'https://[A-Za-z0-9._-]+\.lhr\.life' | head -1)
         [ -n "$found" ] && save_link "$found"
+        ;;
+      *"Connection closed"*|*"Connection refused"*|*"Connection timed out"*|*"Permission denied"*)
+        echo "ssh не подключился: $line"
+        echo "Похоже, сеть блокирует порт 22. Раздайте интернет с телефона и повторите."
         ;;
       *"Welcome to localhost.run"*|*"======"*|*"To set up"*|*"More details"*|\
       *"If you get"*|*"create a free"*|*"To explore"*|*"Open your tunnel"*|\
@@ -158,12 +173,10 @@ if [ "$FORCE" = "--ssh" ]; then
   USE_CF=0
 elif [ "$FORCE" = "--cloudflare" ]; then
   USE_CF=1
-elif [ -x "$CF_BIN" ]; then
-  USE_CF=1
 else
+  # По умолчанию ssh: cloudflared на этом подключении недоступен, а ждать его
+  # ошибку 20 секунд при каждом перезапуске службы бессмысленно.
   USE_CF=0
-  echo "(бинарник cloudflared не найден — работаю через ssh)"
-  echo
 fi
 
 while true; do
