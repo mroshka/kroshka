@@ -25,7 +25,11 @@ LABEL="local.bakery.server"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 UVICORN="$PROJECT_DIR/.venv/bin/uvicorn"
 PORT=8000
+# 0.0.0.0 — сайт виден в локальной сети (телефон в той же Wi-Fi).
+# Наружу через роутер не выходит: порт закрыт извне.
+BIND_HOST="${BIND_HOST:-0.0.0.0}"
 URL="http://127.0.0.1:$PORT/"
+LAN_IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)"
 
 usage() {
   echo "Использование: ./autostart.sh on|off|restart|status|log"
@@ -77,7 +81,7 @@ write_plist() {
         <string>$UVICORN</string>
         <string>app.main:app</string>
         <string>--host</string>
-        <string>127.0.0.1</string>
+        <string>$BIND_HOST</string>
         <string>--port</string>
         <string>$PORT</string>
         <string>--no-server-header</string>
@@ -153,6 +157,7 @@ case "${1:-}" in
 
     if wait_up 20; then
       echo "Готово. Сайт работает: $URL"
+      [ -n "$LAN_IP" ] && echo "С телефона в той же Wi-Fi: http://$LAN_IP:$PORT/"
       echo "Терминал можно закрывать — сервер останется и перезапустится сам."
       exit 0
     fi
@@ -179,6 +184,7 @@ case "${1:-}" in
     }
     if wait_up 20; then
       echo "Перезапущено. Сайт работает: $URL"
+      [ -n "$LAN_IP" ] && echo "С телефона в той же Wi-Fi: http://$LAN_IP:$PORT/"
     else
       echo "Перезапуск не удался, смотрите ./autostart.sh log"
       exit 1
