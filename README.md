@@ -108,18 +108,33 @@ localhost.run на free-тарифе домен всё равно меняет (
 (регистрация требует e-mail и подтверждения). Дальше всё автоматически:
 
 1. `dashboard.ngrok.com` → регистрация (e-mail, бесплатно)
-2. Раздел **Your Authtoken** → скопировать токен
-3. Раздел **Domains** → **New Domain** → получить адрес вида
-   `kroshka-bakery.ngrok-free.app` (на free-тарифе он один и **не меняется**)
-4. Одна команда:
+2. На странице **Setup & Installation**, пункт 2 «Добавьте свой токен
+   аутентификации» → кнопка **Скопировать**
+   (или раздел **Your Authtoken** → **Copy**)
+3. Одна команда:
 
 ```bash
-cd ~/bakery && ./setup-ngrok.sh <AUTHTOKEN> kroshka-bakery.ngrok-free.app
+cd ~/bakery && ./setup-ngrok.sh 'ВСТАВИТЬ_СКОПИРОВАННОЕ'
 ```
 
-Скрипт сам скачает ngrok в `tools/`, сохранит токен, запишет домен в `.env`,
-добавит его в `TRUSTED_HOSTS` (иначе был бы `400 Invalid host header`),
-перезапустит сайт и поднимет туннель.
+Домен выбирать не нужно: на free-тарифе ngrok выдаёт «dev domain» сам —
+вида `xxxx-yyyy.ngrok-free.dev` — и он **не меняется** при перезапуске.
+Поэтому ссылку можно один раз записать и отдать преподавателю.
+
+Скрипт сам скачает ngrok в `tools/`, сохранит токен, узнает домен из вывода
+ngrok, добавит его в `TRUSTED_HOSTS` (иначе был бы `400 Invalid host header`),
+перезапустит сайт и поднимет туннель. Вставлять можно и чистый токен, и всю
+строку `ngrok config add-authtoken 2abc...XYZ` — токен вытащится сам.
+
+Чтобы ссылка жила без открытого терминала и поднималась после перезагрузки
+или обрыва Wi-Fi:
+
+```bash
+./autostart-ngrok.sh on       # служба launchd local.bakery.ngrok (KeepAlive + RunAtLoad)
+./autostart-ngrok.sh link     # текущая ссылка в любой момент
+./autostart-ngrok.sh status   # состояние службы
+./autostart-ngrok.sh off      # выключить
+```
 
 Токен — машинный ключ, а не пароль: его можно отозвать в панели. Пароль от
 аккаунта никому передавать не нужно.
