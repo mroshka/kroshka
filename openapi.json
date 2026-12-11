@@ -356,7 +356,7 @@
             }
           }
         },
-        "description": "Страница ввода TOTP-кода. Доступна только при наличии неподтверждённой сессии.",
+        "description": "Страница ввода TOTP-кода. Доступна только при наличии неподтверждённой сессии `pending_2fa` (TTL 5 минут): такая cookie не даёт прав ни на что, кроме этого шага.",
         "security": []
       },
       "post": {
@@ -379,7 +379,7 @@
             "$ref": "#/components/responses/TooManyRequests"
           }
         },
-        "description": "Принимает 6-значный TOTP-код (способ `totp`), резервный код вида `A1B2-C3D4` или любой неиспользованный код из списка (способ `codes`). Повторное использование уже принятого кода блокируется, резервный код одноразовый. После успеха сессия повышается: токен и CSRF-секрет ротируются.",
+        "description": "Принимает 6-значный TOTP-код (окно ±1 шаг) либо одноразовый резервный код вида `A1B2-C3D4`. Повторное использование уже принятого кода отклоняется (`totp_last_step`). После 5 неверных попыток полусессия уничтожается, а проверка блокируется на 15 минут. После успеха сессия повышается: токен и CSRF-секрет ротируются.",
         "requestBody": {
           "required": true,
           "content": {
@@ -665,7 +665,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Настройка 2FA",
+        "summary": "Настройка 2FA — шаг 1",
         "operationId": "get_account_2fa_setup",
         "responses": {
           "200": {
@@ -682,7 +682,7 @@
             "$ref": "#/components/responses/Redirect"
           }
         },
-        "description": "Два способа на выбор: список одноразовых кодов (ничего скачивать не нужно) и приложение-аутентификатор (TOTP). Для TOTP здесь показывается секрет и QR-код; для списка кодов секрет не нужен.",
+        "description": "Повторный ввод пароля (re-authentication). Второй фактор меняет способ входа, поэтому одной открытой сессии для этого недостаточно.",
         "security": [
           {
             "cookieAuth": []
@@ -690,21 +690,20 @@
         ]
       }
     },
-    "/account/2fa/qr.png": {
-      "get": {
+    "/account/2fa/start": {
+      "post": {
         "tags": [
           "account"
         ],
-        "summary": "QR-код для 2FA",
-        "operationId": "get_account_2fa_qr.png",
+        "summary": "Настройка 2FA — шаг 2",
+        "operationId": "post_account_2fa_start",
         "responses": {
           "200": {
-            "description": "PNG-изображение",
+            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
             "content": {
-              "image/png": {
+              "text/html": {
                 "schema": {
-                  "type": "string",
-                  "format": "binary"
+                  "type": "string"
                 }
               }
             }
@@ -712,11 +711,54 @@
           "303": {
             "$ref": "#/components/responses/Redirect"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         },
-        "description": "PNG с `otpauth://`-ссылкой. После включения 2FA отдаёт 404 — секрет больше не раскрывается.",
+        "description": "Проверяет пароль и выдаёт Base32-секрет **текстом** (QR-кода нет). Секрет сохраняется в БД зашифрованным (AES-256-GCM), но `totp_enabled` остаётся `false`: пока первый код не подтверждён, второй фактор не действует.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/TwoFactorStartForm"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/account/2fa/secret": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Настройка 2FA — повторный показ секрета",
+        "operationId": "get_account_2fa_secret",
+        "responses": {
+          "200": {
+            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          }
+        },
+        "description": "Возвращает на шаг 2, пока привязка не подтверждена. После включения 2FA перебрасывает на шаг 1.",
         "security": [
           {
             "cookieAuth": []
@@ -729,7 +771,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Включить 2FA по приложению",
+        "summary": "Включить 2FA — шаг 3",
         "operationId": "post_account_2fa_enable",
         "responses": {
           "200": {
@@ -752,59 +794,13 @@
             "$ref": "#/components/responses/Forbidden"
           }
         },
-        "description": "Проверяет код из приложения и включает второй фактор способом `totp`. В ответ выдаются 10 резервных кодов (в БД лежат только их SHA-256).",
+        "description": "Проверяет первый TOTP-код, включает второй фактор и **сразу** выдаёт 10 резервных кодов (в БД — только Argon2id-хеши, показываются один раз). Все прочие сессии пользователя отзываются.",
         "requestBody": {
           "required": true,
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
                 "$ref": "#/components/schemas/TwoFactorCodeForm"
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "cookieAuth": []
-          }
-        ]
-      }
-    },
-    "/account/2fa/enable-codes": {
-      "post": {
-        "tags": [
-          "account"
-        ],
-        "summary": "Включить 2FA по списку кодов",
-        "operationId": "post_account_2fa_enable-codes",
-        "responses": {
-          "200": {
-            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "303": {
-            "$ref": "#/components/responses/Redirect"
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          }
-        },
-        "description": "Второй фактор без приложения: выдаёт 10 одноразовых кодов, каждый работает один раз. Пароль обязателен — иначе угнанная сессия могла бы включить 2FA и запереть владельца снаружи. TOTP-секрет при этом не создаётся.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/x-www-form-urlencoded": {
-              "schema": {
-                "$ref": "#/components/schemas/TwoFactorEnableCodesForm"
               }
             }
           }
@@ -834,7 +830,7 @@
             "$ref": "#/components/responses/Forbidden"
           }
         },
-        "description": "Требует и пароль, и действующий код: для способа `totp` — код из приложения, для `codes` — любой неиспользованный код из списка. Одной украденной сессии недостаточно. После отключения все прочие сессии отзываются.",
+        "description": "Требует и пароль, и действующий код: TOTP-код либо неиспользованный резервный код. Одной украденной сессии недостаточно. После отключения все прочие сессии отзываются, секрет и коды удаляются.",
         "requestBody": {
           "required": true,
           "content": {
@@ -857,7 +853,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Перевыпустить коды",
+        "summary": "Перевыпустить резервные коды",
         "operationId": "post_account_2fa_backup-codes",
         "responses": {
           "200": {
@@ -880,7 +876,7 @@
             "$ref": "#/components/responses/Forbidden"
           }
         },
-        "description": "Генерирует новый набор из 10 кодов, старые перестают работать. Для способа `codes` это и есть основной список, для `totp` — резервный.",
+        "description": "Генерирует новый набор из 10 одноразовых кодов, старые перестают работать. Требует пароль. Показывается один раз.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1777,6 +1773,24 @@
         ],
         "additionalProperties": false
       },
+      "TwoFactorStartForm": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "Текущий пароль. Повторный ввод обязателен: настройка второго фактора меняет способ входа, одной открытой сессии для этого мало"
+          },
+          "csrf_token": {
+            "type": "string",
+            "description": "CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST отклоняется с 403."
+          }
+        },
+        "required": [
+          "password",
+          "csrf_token"
+        ],
+        "additionalProperties": false
+      },
       "TwoFactorCodeForm": {
         "type": "object",
         "properties": {
@@ -1797,24 +1811,6 @@
         ],
         "additionalProperties": false
       },
-      "TwoFactorEnableCodesForm": {
-        "type": "object",
-        "properties": {
-          "password": {
-            "type": "string",
-            "description": "Текущий пароль — подтверждение, что действие делает владелец"
-          },
-          "csrf_token": {
-            "type": "string",
-            "description": "CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST отклоняется с 403."
-          }
-        },
-        "required": [
-          "password",
-          "csrf_token"
-        ],
-        "additionalProperties": false
-      },
       "TwoFactorDisableForm": {
         "type": "object",
         "properties": {
@@ -1824,7 +1820,7 @@
           },
           "code": {
             "type": "string",
-            "description": "Код подтверждения: TOTP из приложения или неиспользованный код из списка",
+            "description": "Код подтверждения: TOTP из приложения или неиспользованный резервный код",
             "minLength": 6,
             "maxLength": 9
           },

@@ -23,8 +23,10 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 
+from ..config import settings
 from ..deps import DbDep
-from ..models import Product
+from ..models import Product, UserSession
+from ..security import token_fingerprint
 from ..templating import product_image
 
 router = APIRouter(prefix="/api/v1", tags=["catalog"])
@@ -74,9 +76,32 @@ def _serialize(product: Product) -> dict[str, Any]:
     }
 
 
+def _pending_2fa(request: Request, db: DbDep) -> bool:
+    """Проверяет, что запрос идёт с полусессией `pending_2fa`.
+
+    Такая cookie означает «пароль верный, второй фактор ещё не введён».
+    Она не должна давать вообще никаких прав, кроме `/login/2fa`, поэтому API
+    её отклоняет. Каталог и так публичный, так что это защита в глубину,
+    а не функциональная необходимость.
+
+    Смотрим только колонку `verified` — без загрузки сессии целиком и без
+    побочных эффектов вроде продления idle-таймаута.
+    """
+    token = request.cookies.get(settings.cookie_name)
+    if not token or len(token) > 200:
+        return False
+    verified = db.scalar(
+        select(UserSession.verified).where(UserSession.token_hash == token_fingerprint(token))
+    )
+    return verified is False
+
+
 @router.get("/products")
 def list_products(request: Request, db: DbDep) -> JSONResponse:
     """Каталог: активные товары с постраничной выдачей."""
+    if _pending_2fa(request, db):
+        return _error(403, "2fa_required", "Завершите вход: введите код второго фактора")
+
     limit, err = _int_param(request, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
     if err:
         return _error(400, "invalid_parameter", err)
@@ -102,8 +127,10 @@ def list_products(request: Request, db: DbDep) -> JSONResponse:
 
 
 @router.get("/products/{slug}")
-def get_product(slug: str, db: DbDep) -> JSONResponse:
+def get_product(request: Request, slug: str, db: DbDep) -> JSONResponse:
     """Один товар по slug. Снятые с продажи не отдаются — как и на витрине."""
+    if _pending_2fa(request, db):
+        return _error(403, "2fa_required", "Завершите вход: введите код второго фактора")
     if len(slug) > 80 or not SLUG_RE.match(slug):
         return _error(400, "invalid_slug", "Slug: только a-z, 0-9 и дефис")
     product = db.scalar(

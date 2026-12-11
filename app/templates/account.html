@@ -41,31 +41,35 @@
   {% if user.totp_enabled %}
     <p>
       <span class="badge st-ready">включена</span>
-      {% if user.twofa_kind == 'codes' %}
-        Способ: <strong>список кодов</strong> — при входе нужен один код из сохранённого
-        списка, приложения не нужны.
-        {% if codes_left|default(0) %}
-          Осталось неиспользованных: {{ codes_left }}.
-        {% else %}
-          <strong>Коды закончились</strong> — перевыпустите список, иначе войти не получится.
-        {% endif %}
-      {% else %}
-        Способ: <strong>приложение-аутентификатор</strong> (TOTP).
-        Подтверждена {{ user.totp_confirmed_at.strftime('%d.%m.%Y') if user.totp_confirmed_at else '—' }}.
+      Способ: <strong>TOTP</strong> (RFC 6238) — при входе нужен шестизначный код
+      из приложения-аутентификатора.
+      {% if user.totp_confirmed_at %}
+        Подтверждена {{ user.totp_confirmed_at.strftime('%d.%m.%Y') }}.
       {% endif %}
     </p>
 
-    {% if user.twofa_kind == 'codes' and 0 < codes_left|default(0) <= 3 %}
-      <div class="notice">Коды заканчиваются: осталось {{ codes_left }}. Перевыпустите список заранее.</div>
+    <p>
+      Резервных кодов осталось: <strong>{{ codes_left }}</strong> из 10.
+      {% if codes_left == 0 %}
+        <strong>Список пуст</strong> — при потере телефона войти не получится.
+        Выпустите новые коды прямо сейчас.
+      {% elif codes_left <= 3 %}
+        Заканчиваются — выпустите новый список заранее.
+      {% endif %}
+    </p>
+
+    {% if codes_left <= 3 %}
+      <div class="notice">Каждый резервный код одноразовый. Новый список аннулирует старый.</div>
     {% endif %}
 
     <div class="two">
       <form method="post" action="/account/2fa/backup-codes">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label>Пароль для новых {% if user.twofa_kind == 'codes' %}кодов доступа{% else %}резервных кодов{% endif %}
+        <label>Пароль для новых резервных кодов
           <input type="password" name="password" required maxlength="256" autocomplete="current-password">
         </label>
-        <button type="submit">{% if user.twofa_kind == 'codes' %}Перевыпустить коды{% else %}Перевыпустить резервные коды{% endif %}</button>
+        <button type="submit">Перевыпустить резервные коды</button>
+        <p class="muted small">Новые 10 кодов покажутся один раз. Старые сразу перестанут работать.</p>
       </form>
 
       <form method="post" action="/account/2fa/disable">
@@ -73,21 +77,56 @@
         <label>Пароль
           <input type="password" name="password" required maxlength="256" autocomplete="current-password">
         </label>
-        <label>{% if user.twofa_kind == 'codes' %}Один неиспользованный код из списка{% else %}Текущий код из приложения{% endif %}
+        <label>Текущий код из приложения или резервный код
           <input type="text" name="code" required inputmode="text" maxlength="9"
-                 autocomplete="one-time-code"
-                 placeholder="{% if user.twofa_kind == 'codes' %}A1B2-C3D4{% else %}123 456{% endif %}">
+                 autocomplete="one-time-code" placeholder="123456">
         </label>
         <button type="submit" class="danger">Отключить</button>
+        <p class="muted small">После отключения все остальные сессии будут завершены.</p>
       </form>
     </div>
   {% else %}
     <p>
       <span class="badge st-new">выключена</span>
-      Вход защищён только паролем. Включите второй фактор — на выбор список кодов
-      (без приложений) или приложение-аутентификатор.
+      Вход защищён только паролем. Включите второй фактор: после пароля сайт будет
+      спрашивать шестизначный код из приложения-аутентификатора (TOTP, RFC 6238).
+    </p>
+    <p class="muted small">
+      Секрет выдаётся текстом — фотографировать QR-код не нужно, сканировать нечего.
+      Резервные коды (10 штук) появятся автоматически сразу после подтверждения.
     </p>
     <p class="mt"><a class="button primary" href="/account/2fa/setup">Включить второй фактор</a></p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Журнал безопасности</h2>
+  <p class="muted small">
+    Последние события по этому аккаунту. Если видите вход, которого не было,
+    сразу смените пароль и завершите все сессии.
+  </p>
+  {% if security_events %}
+  <table>
+    <thead><tr><th>Когда</th><th>Событие</th><th>IP</th><th>Устройство</th></tr></thead>
+    <tbody>
+      {% for e in security_events %}
+      <tr>
+        <td class="nowrap">{{ e.created_at.strftime('%d.%m.%Y %H:%M') }}</td>
+        <td>
+          {% if e.event_type in ('login_failed_2fa', 'two_fa_blocked', 'login_failed_password') %}
+            <span class="badge st-cancelled">{{ event_labels.get(e.event_type, e.event_type) }}</span>
+          {% else %}
+            {{ event_labels.get(e.event_type, e.event_type) }}
+          {% endif %}
+        </td>
+        <td><code>{{ e.ip_address or '—' }}</code></td>
+        <td class="muted small">{{ (e.user_agent or '—')|truncate(48, true, '…') }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Событий пока нет.</p>
   {% endif %}
 </section>
 

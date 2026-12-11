@@ -66,28 +66,16 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
     # --- TOTP (второй фактор) ---
-    totp_secret: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Секрет лежит ТОЛЬКО зашифрованным: AES-256-GCM, ключ в .env.
+    # 255 символов — под base64 шифротекста (12 байт nonce + 32 байта секрета + тег).
+    totp_secret: Mapped[str | None] = mapped_column(String(255), nullable=True)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     totp_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    # номер последнего использованного 30-секундного окна: защита от повторного входа тем же кодом
+    # номер последнего использованного 30-секундного окна: защита от replay
     totp_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Каким способом включён второй фактор: "totp" (приложение) или "codes"
-    # (список одноразовых кодов — без установки приложений). NULL — выключен.
-    twofa_method: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     sessions: Mapped[list["UserSession"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     orders: Mapped[list["Order"]] = relationship(back_populates="user")
-
-    @property
-    def twofa_kind(self) -> str:
-        """Действующий способ второго фактора: 'totp', 'codes' или '' (выключен).
-
-        У записей, включивших 2FA до появления выбора, колонка пуста —
-        для них способ однозначно TOTP.
-        """
-        if not self.totp_enabled:
-            return ""
-        return self.twofa_method or "totp"
 
 
 class UserSession(Base):
@@ -119,16 +107,39 @@ class UserSession(Base):
 
 
 class BackupCode(Base):
-    """Резервные коды на случай потери телефона. Хранятся только хеши, каждый одноразовый."""
+    """Резервные коды на случай потери телефона.
+
+    В БД только Argon2id-хеши: по дампу базы коды не восстановить.
+    Каждый код одноразовый — после использования ставится `used_at`.
+    """
 
     __tablename__ = "backup_codes"
     __table_args__ = (Index("ix_backup_user", "user_id", "used_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class SecurityLog(Base):
+    """Журнал безопасности, который видит сам пользователь.
+
+    Отличие от `audit_log`: аудит — для администратора и по всему приложению,
+    а здесь только события, касающиеся одного аккаунта, и владелец может
+    посмотреть их в кабинете («заходил ли кто-то ещё?»).
+    """
+
+    __tablename__ = "security_logs"
+    __table_args__ = (Index("ix_security_logs_user_ts", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    ip_address: Mapped[str] = mapped_column(String(45), default="", nullable=False)
+    user_agent: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
 class Product(Base):

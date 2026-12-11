@@ -9,8 +9,16 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import AuditLog, BackupCode, User, UserSession, utcnow
-from .security import csrf_token_for, hash_password, new_token, token_fingerprint, verify_password
+from .models import AuditLog, BackupCode, LoginAttempt, SecurityLog, User, UserSession, utcnow
+from .security import (
+    attempts_count,
+    csrf_token_for,
+    hash_password,
+    new_token,
+    token_fingerprint,
+    verify_password,
+)
+from . import twofa
 
 
 # ---------------------------------------------------------------------------
@@ -222,11 +230,7 @@ def has_sudo(sess: UserSession | None) -> bool:
 
 
 def backup_codes_left(db: Session, user_id: int) -> int:
-    """Сколько одноразовых кодов ещё не использовано.
-
-    Нужно и для способа «codes» (это основной фактор), и для TOTP
-    (предупреждаем, что резервные коды заканчиваются).
-    """
+    """Сколько резервных кодов ещё не использовано."""
     return (
         db.scalar(
             select(func.count())
@@ -234,6 +238,77 @@ def backup_codes_left(db: Session, user_id: int) -> int:
             .where(BackupCode.user_id == user_id, BackupCode.used_at.is_(None))
         )
         or 0
+    )
+
+
+def consume_backup_code(db: Session, user: User, raw_code: str) -> bool:
+    """Проверяет резервный код и гасит его, если подошёл.
+
+    Хеши Argon2id с солью, поэтому точного поиска по хешу не существует —
+    перебираем неиспользованные записи (их не больше десяти). Стоимость
+    ограничена, а брутфорс дополнительно тормозит лимит попыток.
+    """
+    if not (raw_code or "").strip():
+        return False
+    rows = db.scalars(
+        select(BackupCode).where(BackupCode.user_id == user.id, BackupCode.used_at.is_(None))
+    ).all()
+    for row in rows:
+        if twofa.backup_code_matches(row.code_hash, raw_code):
+            row.used_at = utcnow()  # одноразовый: второй раз не сработает
+            return True
+    return False
+
+
+def twofa_block_minutes_left(db: Session, user_id: int) -> int:
+    """Сколько минут ещё действует блокировка проверки 2FA. 0 — не заблокирована.
+
+    Блокировка ставится после `TOTP_MAX_ATTEMPTS` неверных кодов и живёт
+    `TOTP_BLOCK_MINUTES` (15 по умолчанию). Считаем по времени последней
+    неудачи, а не по счётчику: так срок всегда честный.
+    """
+    key = f"2fablock:{user_id}"
+    if attempts_count(db, key, settings.totp_block_minutes) == 0:
+        return 0
+    last = db.scalar(select(func.max(LoginAttempt.ts)).where(LoginAttempt.key == key))
+    if last is None:
+        return 0
+    elapsed = (utcnow() - last).total_seconds()
+    left = settings.totp_block_minutes * 60 - elapsed
+    return max(1, int(left // 60) + 1) if left > 0 else 0
+
+
+# ---------------------------------------------------------------------------
+# Журнал безопасности (виден самому пользователю)
+# ---------------------------------------------------------------------------
+SECURITY_EVENT_LABELS: dict[str, str] = {
+    "login_success": "Успешный вход",
+    "login_failed_password": "Неудачная попытка входа",
+    "login_failed_2fa": "Неверный код второго фактора",
+    "two_fa_enabled": "Двухфакторная аутентификация включена",
+    "two_fa_disabled": "Двухфакторная аутентификация отключена",
+    "two_fa_blocked": "Проверка второго фактора заблокирована",
+    "backup_code_used": "Использован резервный код",
+    "password_changed": "Пароль изменён",
+}
+
+
+def log_security(db: Session, request: Request, user: User | None, event_type: str) -> None:
+    """Пишет событие в `security_logs` — журнал, который видит владелец аккаунта.
+
+    Дублирует часть `audit_log` намеренно: аудит читает только администратор,
+    а человек должен сам замечать «а не заходил ли кто-то ещё под моим паролем».
+    Пишем в транзакции запроса — вместе с самим действием.
+    """
+    if user is None:
+        return
+    db.add(
+        SecurityLog(
+            user_id=user.id,
+            event_type=event_type[:48],
+            ip_address=client_ip(request)[:45],
+            user_agent=(request.headers.get("user-agent") or "")[:255],
+        )
     )
 
 

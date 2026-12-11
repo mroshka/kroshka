@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Второй фактор — {{ site_name }}{% endblock %}
+{% block title %}Второй фактор — шаг 1 — {{ site_name }}{% endblock %}
 {% block content %}
-<section class="panel">
-  <p class="hero-kicker dark">Безопасность</p>
-  <h1>Второй фактор входа</h1>
+<section class="panel narrow">
+  <p class="hero-kicker dark">Шаг 1 из 3</p>
+  <h1>Подключение второго фактора</h1>
 
   {% if required %}
     <div class="notice">
@@ -14,59 +14,28 @@
   {% if error %}<div class="error">{{ error }}</div>{% endif %}
 
   <p class="muted">
-    Выберите способ. Оба работают без интернета и без установки приложений —
-    разница только в том, что хранить.
+    Второй фактор — код из TOTP-приложения по стандарту RFC 6238. Подойдёт любое:
+    Aegis, 1Password, Google Authenticator, FreeOTP, Bitwarden.
   </p>
 
-  <div class="two twofa-choice">
-    <!-- Способ 1: список кодов. Ничего скачивать не нужно. -->
-    <div class="option-card">
-      <h2>Список кодов <span class="badge st-new">проще всего</span></h2>
-      <p class="muted small">
-        Мы выдадим 10 одноразовых кодов. Сохраните их — и при входе вводите по одному.
-        Никаких приложений, аккаунтов и интернета.
-      </p>
-      <ol class="steps small">
-        <li>Нажмите кнопку ниже и введите свой пароль.</li>
-        <li>Сохраните 10 кодов (распечатать, менеджер паролей, бумага).</li>
-        <li>При следующем входе введите один код из списка.</li>
-      </ol>
-      <form method="post" action="/account/2fa/enable-codes">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label>Пароль
-          <input type="password" name="password" required maxlength="256" autocomplete="current-password">
-        </label>
-        <button type="submit" class="primary">Создать коды и включить</button>
-      </form>
-    </div>
+  <p class="muted">
+    Сначала подтвердите пароль: настройка второго фактора меняет способ входа,
+    и делать это по одной лишь открытой сессии небезопасно.
+  </p>
 
-    <!-- Способ 2: TOTP. Приложение необязательно, но так строже. -->
-    <div class="option-card">
-      <h2>Приложение-аутентификатор</h2>
-      <p class="muted small">
-        Код меняется каждые 30 секунд. Строже списка кодов, но нужен телефон
-        с Google Authenticator, Aegis, 1Password или аналогом.
-      </p>
+  <form method="post" action="/account/2fa/start">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Текущий пароль
+      <input type="password" name="password" required maxlength="256"
+             autocomplete="current-password" autofocus>
+    </label>
+    <button type="submit" class="primary">Продолжить</button>
+    <a class="button" href="/account">Отмена</a>
+  </form>
 
-      <div class="twofa-qr small-qr">
-        <img src="/account/2fa/qr.png" alt="QR-код для приложения-аутентификатора" width="170" height="170">
-      </div>
-
-      <p class="muted small">Если камера недоступна — введите ключ вручную:</p>
-      <p class="secret-key"><code>{{ secret }}</code></p>
-      <p class="muted small">TOTP, 6 цифр, шаг 30 секунд, SHA-1.</p>
-
-      <form method="post" action="/account/2fa/enable">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label>Код из приложения
-          <input type="text" name="code" required inputmode="numeric" pattern="[0-9 ]{6,9}"
-                 maxlength="9" autocomplete="one-time-code" placeholder="123 456" class="code-input">
-        </label>
-        <button type="submit" class="primary">Включить</button>
-      </form>
-    </div>
-  </div>
-
-  <p class="mt"><a class="button" href="/account">Отмена</a></p>
+  <p class="muted small mt">
+    Дальше: покажем текстовый ключ → вы введёте его в приложении → подтвердите кодом →
+    получите 10 резервных кодов. Пока код не подтверждён, второй фактор не действует.
+  </p>
 </section>
 {% endblock %}

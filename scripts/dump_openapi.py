@@ -186,14 +186,16 @@ ROUTES: list[Route] = [
         extra={"responses": {"429": {"$ref": "#/components/responses/TooManyRequests"}}},
     ),
     Route("get", "/login/2fa", "auth", "Второй фактор: ввод кода",
-          "Страница ввода TOTP-кода. Доступна только при наличии неподтверждённой сессии.",
+          "Страница ввода TOTP-кода. Доступна только при наличии неподтверждённой сессии "
+          "`pending_2fa` (TTL 5 минут): такая cookie не даёт прав ни на что, кроме этого шага.",
           page=True),
     Route(
         "post", "/login/2fa", "auth", "Второй фактор: проверить код",
-        "Принимает 6-значный TOTP-код (способ `totp`), резервный код вида `A1B2-C3D4` "
-        "или любой неиспользованный код из списка (способ `codes`). Повторное "
-        "использование уже принятого кода блокируется, резервный код одноразовый. "
-        "После успеха сессия повышается: токен и CSRF-секрет ротируются.",
+        "Принимает 6-значный TOTP-код (окно ±1 шаг) либо одноразовый резервный код вида "
+        "`A1B2-C3D4`. Повторное использование уже принятого кода отклоняется "
+        "(`totp_last_step`). После 5 неверных попыток полусессия уничтожается, а проверка "
+        "блокируется на 15 минут. После успеха сессия повышается: токен и CSRF-секрет "
+        "ротируются.",
         body="TwoFactorLoginForm", redirect=True,
         extra={"responses": {"429": {"$ref": "#/components/responses/TooManyRequests"}}},
     ),
@@ -226,33 +228,32 @@ ROUTES: list[Route] = [
           body="CsrfOnlyForm", redirect=True, auth="user",
           params=[{"name": "public_id", "in": "path", "required": True, "schema": {"type": "string"}}],
           extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
-    Route("get", "/account/2fa/setup", "account", "Настройка 2FA",
-          "Два способа на выбор: список одноразовых кодов (ничего скачивать не нужно) "
-          "и приложение-аутентификатор (TOTP). Для TOTP здесь показывается секрет "
-          "и QR-код; для списка кодов секрет не нужен.",
+    Route("get", "/account/2fa/setup", "account", "Настройка 2FA — шаг 1",
+          "Повторный ввод пароля (re-authentication). Второй фактор меняет способ входа, "
+          "поэтому одной открытой сессии для этого недостаточно.",
           page=True, auth="user"),
-    Route("get", "/account/2fa/qr.png", "account", "QR-код для 2FA",
-          "PNG с `otpauth://`-ссылкой. После включения 2FA отдаёт 404 — секрет больше не раскрывается.",
-          auth="user",
-          extra={"responses": {"200": {"description": "PNG-изображение", "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}},
-                               "404": {"$ref": "#/components/responses/NotFound"}}}),
-    Route("post", "/account/2fa/enable", "account", "Включить 2FA по приложению",
-          "Проверяет код из приложения и включает второй фактор способом `totp`. "
-          "В ответ выдаются 10 резервных кодов (в БД лежат только их SHA-256).",
+    Route("post", "/account/2fa/start", "account", "Настройка 2FA — шаг 2",
+          "Проверяет пароль и выдаёт Base32-секрет **текстом** (QR-кода нет). Секрет "
+          "сохраняется в БД зашифрованным (AES-256-GCM), но `totp_enabled` остаётся "
+          "`false`: пока первый код не подтверждён, второй фактор не действует.",
+          body="TwoFactorStartForm", page=True, auth="user"),
+    Route("get", "/account/2fa/secret", "account", "Настройка 2FA — повторный показ секрета",
+          "Возвращает на шаг 2, пока привязка не подтверждена. После включения 2FA "
+          "перебрасывает на шаг 1.",
+          page=True, auth="user"),
+    Route("post", "/account/2fa/enable", "account", "Включить 2FA — шаг 3",
+          "Проверяет первый TOTP-код, включает второй фактор и **сразу** выдаёт 10 "
+          "резервных кодов (в БД — только Argon2id-хеши, показываются один раз). "
+          "Все прочие сессии пользователя отзываются.",
           body="TwoFactorCodeForm", page=True, auth="user"),
-    Route("post", "/account/2fa/enable-codes", "account", "Включить 2FA по списку кодов",
-          "Второй фактор без приложения: выдаёт 10 одноразовых кодов, каждый работает "
-          "один раз. Пароль обязателен — иначе угнанная сессия могла бы включить 2FA "
-          "и запереть владельца снаружи. TOTP-секрет при этом не создаётся.",
-          body="TwoFactorEnableCodesForm", page=True, auth="user"),
     Route("post", "/account/2fa/disable", "account", "Выключить 2FA",
-          "Требует и пароль, и действующий код: для способа `totp` — код из приложения, "
-          "для `codes` — любой неиспользованный код из списка. Одной украденной сессии "
-          "недостаточно. После отключения все прочие сессии отзываются.",
+          "Требует и пароль, и действующий код: TOTP-код либо неиспользованный резервный "
+          "код. Одной украденной сессии недостаточно. После отключения все прочие сессии "
+          "отзываются, секрет и коды удаляются.",
           body="TwoFactorDisableForm", redirect=True, auth="user"),
-    Route("post", "/account/2fa/backup-codes", "account", "Перевыпустить коды",
-          "Генерирует новый набор из 10 кодов, старые перестают работать. Для способа "
-          "`codes` это и есть основной список, для `totp` — резервный.",
+    Route("post", "/account/2fa/backup-codes", "account", "Перевыпустить резервные коды",
+          "Генерирует новый набор из 10 одноразовых кодов, старые перестают работать. "
+          "Требует пароль. Показывается один раз.",
           body="TwoFactorCodeForm", page=True, auth="user"),
     # ---------------- админ-панель ----------------
     Route("get", "/admin", "admin", "Дашборд",
@@ -468,6 +469,20 @@ def build_spec() -> dict[str, Any]:
         "additionalProperties": False,
     }
 
+    schemas["TwoFactorStartForm"] = {
+        "type": "object",
+        "properties": {
+            "password": {
+                "type": "string",
+                "description": "Текущий пароль. Повторный ввод обязателен: настройка второго "
+                "фактора меняет способ входа, одной открытой сессии для этого мало",
+            },
+            "csrf_token": dict(CSRF_PROPERTY),
+        },
+        "required": ["password", "csrf_token"],
+        "additionalProperties": False,
+    }
+
     schemas["TwoFactorCodeForm"] = {
         "type": "object",
         "properties": {
@@ -478,23 +493,13 @@ def build_spec() -> dict[str, Any]:
         "additionalProperties": False,
     }
 
-    schemas["TwoFactorEnableCodesForm"] = {
-        "type": "object",
-        "properties": {
-            "password": {"type": "string", "description": "Текущий пароль — подтверждение, что действие делает владелец"},
-            "csrf_token": dict(CSRF_PROPERTY),
-        },
-        "required": ["password", "csrf_token"],
-        "additionalProperties": False,
-    }
-
     schemas["TwoFactorDisableForm"] = {
         "type": "object",
         "properties": {
             "password": {"type": "string", "description": "Текущий пароль"},
             "code": {
                 "type": "string",
-                "description": "Код подтверждения: TOTP из приложения или неиспользованный код из списка",
+                "description": "Код подтверждения: TOTP из приложения или неиспользованный резервный код",
                 "minLength": 6,
                 "maxLength": 9,
             },

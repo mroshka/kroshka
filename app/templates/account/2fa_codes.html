@@ -1,39 +1,95 @@
 {% extends "base.html" %}
-{% block title %}Коды доступа — {{ site_name }}{% endblock %}
+{% block title %}Резервные коды — {{ site_name }}{% endblock %}
 {% block content %}
 <section class="panel">
-  <p class="hero-kicker dark">Только один раз</p>
-  <h1>
-    {% if method == 'codes' and first_time %}Второй фактор включён
-    {% elif method == 'codes' %}Новые коды доступа
-    {% elif first_time %}Второй фактор включён
-    {% else %}Новые резервные коды{% endif %}
-  </h1>
+  <p class="hero-kicker dark">Шаг 3 из 3 · показываем один раз</p>
 
-  {% if method == 'codes' %}
+  {% if first_time %}
+    <h1>Второй фактор включён</h1>
     <p>
-      Сохраните эти коды — теперь это ваш второй фактор. При входе приложение не нужно:
-      введите логин, пароль и <strong>любой неиспользованный код</strong> из списка.
-      Каждый код работает ровно один раз.
-      <strong>Больше мы их не покажем:</strong> в базе лежат только хеши.
-    </p>
-    <p class="muted small">
-      Где хранить: распечатайте, запишите в менеджер паролей или перепишите на бумагу.
-      Не держите список в том же месте, где записан пароль.
+      Готово: теперь при входе после пароля сайт спросит шестизначный код
+      из приложения-аутентификатора (TOTP, RFC 6238).
     </p>
   {% else %}
+    <h1>Новые резервные коды</h1>
     <p>
-      Сохраните эти коды в надёжном месте — например, в менеджере паролей или на бумаге.
-      Каждый код одноразовый и заменяет шестизначный код, если телефон потеряется.
-      <strong>Больше мы их не покажем:</strong> в базе лежат только хеши.
+      Старые коды аннулированы. Ниже — новый список, он действует с этой секунды.
     </p>
   {% endif %}
+
+  {% if revoked %}
+    <div class="notice ok">
+      Остальные сессии завершены: {{ revoked }}. Это защита на случай,
+      если аккаунтом уже пользовался кто-то ещё. Текущая сессия сохранена.
+    </div>
+  {% endif %}
+
+  <p>
+    <strong>Сохраните 10 кодов ниже прямо сейчас.</strong>
+    Каждый код одноразовый и заменяет шестизначный код, если телефон потеряется
+    или приложение перестанет открываться.
+    <strong>Больше мы их не покажем</strong> — в базе лежат только необратимые хеши
+    (Argon2id), восстановить список невозможно.
+  </p>
 
   <ul class="backup-codes">
     {% for c in codes %}<li><code>{{ c }}</code></li>{% endfor %}
   </ul>
 
-  <p class="muted small">Старые коды (если были) больше не действуют.</p>
+  <p class="mt">
+    <button type="button" class="button primary" id="download-codes" data-username="{{ user.email if user else '' }}">
+      Скачать .txt
+    </button>
+  </p>
+
+  <p class="muted small">
+    Где хранить: менеджер паролей, распечатка, бумажный блокнот.
+    Не держите список там же, где записан пароль, и не пересылайте его в мессенджерах.
+  </p>
+
+  <hr class="soft">
+
+  <p class="muted small">
+    Каждый код сгорает после первого использования — повторно он не сработает.
+    Когда коды закончатся (или если список потерян), выпустите новый в кабинете:
+    «Безопасность» → «Новые резервные коды». Для этого понадобится пароль.
+  </p>
+
   <p class="mt"><a class="button primary" href="/account">Готово, я сохранил</a></p>
+
+  {# Скрипт подписан одноразовым nonce из CSP: без него браузер его не выполнит.
+     Кнопка собирает .txt целиком на клиенте — коды не уходят на сервер повторно. #}
+  <script nonce="{{ csp_nonce }}">
+  (function () {
+    var codes = [{% for c in codes %}"{{ c }}"{% if not loop.last %}, {% endif %}{% endfor %}];
+    var btn = document.getElementById('download-codes');
+    if (!btn) return;
+
+    btn.addEventListener('click', function () {
+      var lines = [
+        'Пекарня «Крошка» — резервные коды',
+        'Аккаунт: ' + (btn.dataset.username || ''),
+        'Выпущены: ' + new Date().toLocaleString('ru-RU'),
+        '',
+        'Каждый код одноразовый: после использования он сгорает.',
+        'Храните этот файл отдельно от пароля.',
+        ''
+      ].concat(codes).concat(['']);
+
+      var blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'kroshka-backup-codes.txt';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+
+      btn.textContent = 'Файл сохранён';
+      btn.disabled = true;
+    });
+  })();
+  </script>
 </section>
 {% endblock %}

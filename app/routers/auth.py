@@ -17,15 +17,18 @@ from ..auth import (
     backup_codes_left,
     clear_cookie,
     client_ip,
+    consume_backup_code,
     create_session,
     flash,
+    log_security,
     promote_session,
     revoke_session,
+    twofa_block_minutes_left,
 )
 from ..config import settings
 from ..deps import ContextDep, DbDep, csrf_protect
-from ..models import BackupCode, User, utcnow
-from .. import twofa
+from ..models import User, utcnow
+from .. import crypto, twofa
 from ..schemas import LoginForm, RegisterForm, error_message
 from ..security import (
     attempts_count,
@@ -199,6 +202,7 @@ async def login(
                     detail=f"fails={user.failed_logins}",
                 )
         audit(db, request, "login.fail", outcome="fail", actor_email=data.email, detail=f"ip={ip}")
+        log_security(db, request, user, "login_failed_password")
         return render(request, "login.html", page="login", error=LOGIN_FAIL_MESSAGE, form=raw, next=next_url)
 
     if not authed.is_active:
@@ -226,6 +230,7 @@ async def login(
     resp = RedirectResponse(next_url, status_code=303)
     create_session(db, request, resp, authed)
     audit(db, request, "login.ok", actor=authed, detail=f"ip={ip}")
+    log_security(db, request, authed, "login_success")
     return resp
 
 
@@ -248,6 +253,10 @@ async def logout(
 
 # ---------------------------------------------------------------------------
 # Второй фактор при входе
+#
+# Состояние pending_2fa: после верного пароля выдаётся НЕ полноценная сессия,
+# а ограниченная запись `sessions.verified = false` с TTL 5 минут. Такая cookie
+# не даёт ни роли, ни доступа к кабинету и админке — только к этой странице.
 # ---------------------------------------------------------------------------
 @router.get("/login/2fa")
 def twofa_page(request: Request, db: DbDep, _ctx: ContextDep, next: str | None = None):
@@ -256,14 +265,19 @@ def twofa_page(request: Request, db: DbDep, _ctx: ContextDep, next: str | None =
         return RedirectResponse("/login", status_code=303)
 
     user = db.get(User, sess.user_id)
-    method = user.twofa_kind if user is not None else "totp"
+    if user is None or not user.is_active:
+        revoke_session(db, sess)
+        resp = RedirectResponse("/login", status_code=303)
+        clear_cookie(resp)
+        return resp
+
     return render(
         request,
         "login_2fa.html",
         page="login",
         next=safe_next_url(next),
-        method=method,
-        codes_left=backup_codes_left(db, user.id) if method == "codes" else 0,
+        codes_left=backup_codes_left(db, user.id),
+        blocked_minutes=twofa_block_minutes_left(db, user.id),
     )
 
 
@@ -290,58 +304,65 @@ async def twofa_submit(
         clear_cookie(resp)
         return resp
 
+    # Блокировка после серии неверных кодов: полусессию не жалко, начинай заново.
+    left = twofa_block_minutes_left(db, user.id)
+    if left:
+        revoke_session(db, sess)
+        resp = RedirectResponse("/login", status_code=303)
+        clear_cookie(resp)
+        flash(request, f"Проверка кода заблокирована. Повторите вход через {left} мин.")
+        return resp
+
     ok, step = False, None
     used_backup = False
 
-    if user.twofa_kind == "totp":
-        ok, step = twofa.verify(user.totp_secret, code, user.totp_last_step)
+    # Секрет в БД зашифрован; если ключ не подходит — расшифровка вернёт None,
+    # и останется только вход по резервному коду.
+    secret = crypto.decrypt_secret(user.totp_secret, str(user.id))
+    ok, step = twofa.verify(secret, code, user.totp_last_step)
 
     if not ok:
-        # Одноразовый код из списка: для способа «codes» он основной,
-        # для TOTP — резервный на случай потери телефона.
-        candidate = twofa.backup_code_hash(code)
-        backup = db.scalar(
-            select(BackupCode).where(
-                BackupCode.user_id == user.id,
-                BackupCode.code_hash == candidate,
-                BackupCode.used_at.is_(None),
-            )
-        )
-        if backup is not None:
-            backup.used_at = utcnow()
-            ok, used_backup = True, True
+        # Резервный код: одноразовый, Argon2id-хеш, гасится при использовании.
+        used_backup = consume_backup_code(db, user, code)
+        ok = used_backup
 
     if not ok:
         record_attempt(db, key)
         audit(db, request, "login.2fa.fail", outcome="fail", actor=user, detail=f"ip={client_ip(request)}")
+        log_security(db, request, user, "login_failed_2fa")
+
         if attempts_count(db, key, settings.login_window_minutes) >= settings.totp_max_attempts:
-            # Исчерпали попытки — полусессию гасим, начинай вход заново
+            # Исчерпали попытки: гасим полусессию и блокируем проверку на 15 минут.
+            record_attempt(db, f"2fablock:{user.id}")
             revoke_session(db, sess)
+            log_security(db, request, user, "two_fa_blocked")
+            audit(db, request, "login.2fa.blocked", outcome="deny", actor=user, detail="max attempts")
             resp = RedirectResponse("/login", status_code=303)
             clear_cookie(resp)
-            flash(request, "Слишком много неверных кодов. Войдите заново.")
+            flash(
+                request,
+                f"Слишком много неверных кодов. Проверка заблокирована на {settings.totp_block_minutes} минут.",
+            )
             return resp
-        if user.twofa_kind == "codes" and backup_codes_left(db, user.id) == 0:
-            error = "Коды закончились. Попросите администратора сбросить второй фактор."
-        elif user.twofa_kind == "codes":
-            error = "Неверный код. Возьмите следующий из своего списка."
-        else:
-            error = "Неверный код. Проверьте приложение-аутентификатор."
+
+        remaining = settings.totp_max_attempts - attempts_count(db, key, settings.login_window_minutes)
         return render(
             request,
             "login_2fa.html",
             page="login",
             next=next_url,
-            method=user.twofa_kind,
-            codes_left=backup_codes_left(db, user.id) if user.twofa_kind == "codes" else 0,
-            error=error,
+            codes_left=backup_codes_left(db, user.id),
+            blocked_minutes=0,
+            error=f"Неверный код. Осталось попыток: {remaining}.",
         )
 
     if step is not None:
         user.totp_last_step = step  # блокируем повторное использование этого же кода
     clear_attempts(db, key)
+    clear_attempts(db, f"2fablock:{user.id}")
 
     resp = RedirectResponse(next_url, status_code=303)
     promote_session(db, sess, resp)
     audit(db, request, "login.2fa.ok", actor=user, detail="backup-code" if used_backup else "totp")
+    log_security(db, request, user, "backup_code_used" if used_backup else "login_success")
     return resp

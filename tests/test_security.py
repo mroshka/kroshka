@@ -29,10 +29,36 @@ def test_security_headers_present(client):
     assert r.status_code == 200
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["x-frame-options"] == "DENY"
-    assert "script-src 'none'" in r.headers["content-security-policy"]
+    csp = r.headers["content-security-policy"]
+    # inline-скрипты запрещены; разрешены только те, что подписаны одноразовым nonce
+    # (кнопки «скопировать ключ» и «скачать коды» — иначе никак)
+    assert "script-src 'nonce-" in csp
+    assert "'unsafe-inline'" not in csp
+    assert "'unsafe-eval'" not in csp
+    assert "object-src 'none'" in csp
+    assert "base-uri 'none'" in csp
     assert r.headers["referrer-policy"].startswith("strict-origin")
     assert "geolocation=()" in r.headers["permissions-policy"]
     assert r.headers["server"] == "bakery"
+
+
+def test_csp_nonce_is_unique_per_request(client):
+    first = client.get("/").headers["content-security-policy"]
+    second = client.get("/").headers["content-security-policy"]
+    nonce = lambda csp: csp.split("script-src 'nonce-")[1].split("'")[0]  # noqa: E731
+    assert nonce(first) != nonce(second)
+
+
+def test_nonce_matches_script_tag(client):
+    """Каждый inline-скрипт на странице подписан тем же nonce, что и в заголовке."""
+    import re
+
+    r = client.get("/login")
+    csp = r.headers["content-security-policy"]
+    nonce = csp.split("script-src 'nonce-")[1].split("'")[0]
+    tags = re.findall(r"<script[^>]*>", r.text)
+    for tag in tags:
+        assert f'nonce="{nonce}"' in tag, tag
 
 
 def test_api_docs_disabled(client):

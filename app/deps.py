@@ -49,12 +49,17 @@ def load_context(request: Request, db: DbDep) -> None:
     request.state.view_user = None
 
     # Полусессия после пароля, но до второго фактора: пользователя не подставляем.
+    # Это состояние pending_2fa: cookie есть, но она не даёт ни роли, ни доступа
+    # к кабинету и админке — только к /login/2fa.
     if sess is not None and not sess.verified:
         request.state.user = None
         request.state.view_user = None
+        request.state.pending_2fa = True
         request.state.csrf_token = auth.session_csrf_token(sess)
         request.state.flash = auth.pop_flash(request)
         return
+
+    request.state.pending_2fa = False
 
     if sess is not None:
         user = db.get(User, sess.user_id)
@@ -70,7 +75,6 @@ def load_context(request: Request, db: DbDep) -> None:
                 # Для панели второго фактора в кабинете. Простые значения,
                 # а не ORM-объект: шаблон должен работать после закрытия сессии.
                 totp_enabled=user.totp_enabled,
-                twofa_kind=user.twofa_kind,
                 totp_confirmed_at=user.totp_confirmed_at,
             )
         elif user is not None:

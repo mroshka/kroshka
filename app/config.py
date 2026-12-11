@@ -33,6 +33,27 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _decode_key(raw: str) -> bytes | None:
+    """32 байта из base64url, base64 или hex. None — если формат не тот."""
+    import base64
+    import binascii
+
+    candidates: list[bytes] = []
+    for decoder in (
+        lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)),
+        lambda s: base64.b64decode(s + "=" * (-len(s) % 4)),
+        lambda s: binascii.unhexlify(s),
+    ):
+        try:
+            candidates.append(decoder(raw))
+        except (ValueError, binascii.Error):
+            continue
+    for value in candidates:
+        if len(value) == 32:
+            return value
+    return None
+
+
 class Settings:
     def __init__(self) -> None:
         self.env: str = os.getenv("APP_ENV", "dev").strip().lower()
@@ -69,8 +90,23 @@ class Settings:
         # --- второй фактор ---
         self.require_admin_2fa: bool = _bool("REQUIRE_ADMIN_2FA", False)
         self.totp_issuer: str = os.getenv("TOTP_ISSUER", "Пекарня Крошка")
+        # Полусессия pending_2fa живёт недолго: 5 минут по умолчанию.
         self.totp_pending_minutes: int = _int("TOTP_PENDING_MINUTES", 5)
         self.totp_max_attempts: int = _int("TOTP_MAX_ATTEMPTS", 5)
+        # После исчерпания попыток проверка 2FA блокируется на это время.
+        self.totp_block_minutes: int = _int("TOTP_BLOCK_MINUTES", 15)
+
+        # --- шифрование секретов at rest (AES-256-GCM) ---
+        # Ключ живёт только в .env и никогда не попадает в БД и в репозиторий.
+        self.totp_encryption_key: bytes = self._load_totp_key()
+
+        # --- Argon2id для резервных кодов ---
+        # Отдельные, более лёгкие параметры, чем у паролей: при входе нужно
+        # проверить до 10 хешей подряд, иначе логин станет заметно медленнее.
+        # Значения по умолчанию — рекомендация OWASP (19 MiB, t=2).
+        self.backup_code_memory_kib: int = _int("BACKUP_CODE_MEMORY_KIB", 19 * 1024)
+        self.backup_code_time_cost: int = _int("BACKUP_CODE_TIME_COST", 2)
+        self.backup_code_parallelism: int = _int("BACKUP_CODE_PARALLELISM", 1)
 
         # --- лимиты ---
         self.login_max_per_account: int = _int("LOGIN_MAX_PER_ACCOUNT", 5)
@@ -94,6 +130,42 @@ class Settings:
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
+
+    def _load_totp_key(self) -> bytes:
+        """Ключ AES-256-GCM для TOTP-секретов.
+
+        Принимает base64url/base64 или hex — ровно 32 байта после декодирования.
+        В продакшене ключ обязателен: без него приложение не стартует (fail-closed),
+        иначе секреты молча легли бы в БД открытым текстом.
+        """
+        raw = os.getenv("TOTP_ENCRYPTION_KEY", "").strip()
+        if raw:
+            key = _decode_key(raw)
+            if key is None:
+                raise RuntimeError(
+                    "TOTP_ENCRYPTION_KEY must decode to exactly 32 bytes (base64 or hex)"
+                )
+            return key
+
+        if self.is_prod:
+            raise RuntimeError(
+                "TOTP_ENCRYPTION_KEY is required in production: "
+                "python -c \"import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())\""
+            )
+
+        # В разработке ключ выводим из SECRET_KEY, чтобы существующие окружения
+        # не падали. Это НЕ продовый режим: смена SECRET_KEY обесценит секреты,
+        # поэтому в проде ключ задаётся явно.
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+        return HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=b"bakery-totp-encryption",
+            info=b"totp-secret-v1",
+        ).derive(self.secret_key.encode("utf-8"))
+
 
 
 settings = Settings()

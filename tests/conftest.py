@@ -26,6 +26,15 @@ os.environ.update(
         "ARGON2_TIME_COST": "1",
         "ARGON2_MEMORY_KIB": "8192",
         "ARGON2_PARALLELISM": "1",
+        # резервные коды хешируются тем же Argon2id, но с отдельными параметрами:
+        # при входе проверяется до 10 хешей подряд, поэтому в тестах — минимум
+        "BACKUP_CODE_TIME_COST": "1",
+        "BACKUP_CODE_MEMORY_KIB": "8192",
+        "BACKUP_CODE_PARALLELISM": "1",
+        # боевые значения 2FA: 5 минут на полусессию, 5 попыток, блок на 15 минут
+        "TOTP_PENDING_MINUTES": "5",
+        "TOTP_MAX_ATTEMPTS": "5",
+        "TOTP_BLOCK_MINUTES": "15",
     }
 )
 

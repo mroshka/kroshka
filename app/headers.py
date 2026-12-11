@@ -39,12 +39,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response: Response = await call_next(request)
 
         # --- заголовки ---
-        # Никакого JavaScript в проекте -> script-src 'none' закрывает XSS почти полностью.
-        # Если понадобится JS: добавить 'nonce-{request.state.csp_nonce}' в script-src
-        # и атрибут nonce на тег <script>.
+        # JavaScript в проекте почти нет: единственный скрипт — кнопки
+        # «Скопировать ключ» и «Скачать коды» на страницах 2FA. Он подписан
+        # одноразовым nonce, который генерируется на каждый ответ и непредсказуем.
+        # Внедрённый в страницу скрипт nonce не знает, поэтому CSP его заблокирует;
+        # 'strict-dynamic' не включаем — сторонних скриптов у нас нет вообще.
         csp = (
             "default-src 'self'; "
-            "script-src 'none'; "
+            f"script-src 'nonce-{request.state.csp_nonce}'; "
             "style-src 'self'; "
             "img-src 'self' data:; "
             "font-src 'self'; "
