@@ -17,11 +17,14 @@ from ..auth import audit, authenticate, flash, grant_sudo, revoke_all_user_sessi
 from ..deps import DbDep, csrf_protect, require_admin, require_sudo
 from ..models import (
     ORDER_TRANSITIONS,
+    RESERVATION_STATUSES,
+    RESERVATION_TRANSITIONS,
     ROLE_ADMIN,
     AuditLog,
     Order,
     OrderItem,
     Product,
+    Reservation,
     User,
     utcnow,
 )
@@ -425,3 +428,60 @@ async def confirm_password(request: Request, db: DbDep, admin: AdminDep, _csrf: 
     audit(db, request, "admin.sudo", actor=admin)
     flash(request, "Подтверждено на 10 минут")
     return RedirectResponse(next_url, status_code=303)
+
+
+@router.get("/reservations")
+def reservations_list(
+    request: Request, db: DbDep, admin: AdminDep, status: str | None = None, p: str | None = None
+):
+    page = _page(p)
+    stmt = select(Reservation)
+    if status in RESERVATION_STATUSES:
+        stmt = stmt.where(Reservation.status == status)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    # Ближайшие брони сверху: администратору нужен сегодняшний вечер, а не архив.
+    rows = db.scalars(
+        stmt.order_by(Reservation.date.asc(), Reservation.time.asc())
+        .limit(PAGE_SIZE)
+        .offset((page - 1) * PAGE_SIZE)
+    ).all()
+    return render(
+        request,
+        "admin/reservations.html",
+        page="admin",
+        admin=admin,
+        rows=rows,
+        status_filter=status or "",
+        page_no=page,
+        pages=max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE),
+        total=total,
+    )
+
+
+@router.post("/reservations/{res_id}/status")
+async def reservation_status(
+    res_id: int, request: Request, db: DbDep, admin: AdminDep, _csrf: CsrfDep
+):
+    res = db.get(Reservation, res_id)
+    if res is None:
+        raise HTTPException(status_code=404)
+
+    form = await request.form()
+    raw = form.get("status")
+    wanted = raw if isinstance(raw, str) else ""
+
+    # Та же машина состояний, что у заказов: переход вне графа отклоняется.
+    if wanted not in RESERVATION_TRANSITIONS.get(res.status, ()):
+        audit(
+            db, request, "admin.reservation.status", outcome="deny", actor=admin,
+            target=res.public_id, detail=f"{res.status}->{wanted}",
+        )
+        flash(request, f"Переход {res.status} → {wanted} недопустим")
+        return RedirectResponse(f"{request.app.state.admin_base}/reservations", status_code=303)
+
+    old = res.status
+    res.status = wanted
+    res.updated_at = utcnow()
+    audit(db, request, "admin.reservation.status", actor=admin, target=res.public_id, detail=f"{old}->{wanted}")
+    flash(request, "Бронь обновлена")
+    return RedirectResponse(f"{request.app.state.admin_base}/reservations", status_code=303)

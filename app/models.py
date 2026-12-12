@@ -247,3 +247,59 @@ class LoginAttempt(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     key: Mapped[str] = mapped_column(String(160), nullable=False)  # "ip:1.2.3.4" | "acct:user@x"
     ts: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+# Статусы брони столика. Граф переходов намеренно короткий: бронь либо
+# подтверждают, либо отменяют. «done» ставится, когда гость пришёл.
+RESERVATION_STATUSES = ("new", "confirmed", "cancelled", "done")
+
+RESERVATION_TRANSITIONS: dict[str, tuple[str, ...]] = {
+    "new": ("confirmed", "cancelled"),
+    "confirmed": ("done", "cancelled"),
+    "cancelled": (),
+    "done": (),
+}
+
+
+class Reservation(Base):
+    """Бронь столика. Создаётся гостем без входа — это публичная форма.
+
+    Публичный номер не равен id: последовательный id позволял бы перебирать
+    чужие брони и видеть чужие телефоны.
+    """
+
+    __tablename__ = "reservations"
+    __table_args__ = (
+        CheckConstraint("guests >= 1 AND guests <= 12", name="ck_reservations_guests"),
+        CheckConstraint(
+            "status IN ('new','confirmed','cancelled','done')", name="ck_reservations_status"
+        ),
+        Index("ix_reservations_date", "date"),
+        Index("ix_reservations_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(60), nullable=False)
+    phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    date: Mapped[str] = mapped_column(String(10), nullable=False)   # YYYY-MM-DD
+    time: Mapped[str] = mapped_column(String(5), nullable=False)    # HH:MM
+    guests: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    comment: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="new", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    @property
+    def phone_display(self) -> str:
+        """+375257777777 -> +375 25 777-77-77 (только для показа)."""
+        digits = self.phone
+        if len(digits) == 13 and digits.startswith("+375"):
+            return f"+375 {digits[4:6]} {digits[6:9]}-{digits[9:11]}-{digits[11:13]}"
+        return digits
+
+    @property
+    def when_label(self) -> str:
+        """«12.12.2026, 18:30» — для списков в админке."""
+        d, m, y = self.date.split("-")[2], self.date.split("-")[1], self.date.split("-")[0]
+        return f"{d}.{m}.{y}, {self.time}"

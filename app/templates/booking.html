@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}Бронь столика — {{ site_name }}{% endblock %}
+{% block content %}
+
+<div class="booking">
+  <section class="booking-form">
+    <p class="hero-kicker dark">Столик</p>
+    <h1>Забронировать стол</h1>
+    <p class="booking-lead">
+      Оставьте номер — перезвоним и подтвердим. Бронь держим 20 минут.
+      Больше {{ max_guests }} гостей — позвоните, соберём столы.
+    </p>
+
+    {% if errors %}
+      <div class="error">Проверьте выделенные поля.</div>
+    {% endif %}
+
+    <form method="post" action="/booking" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+      <div class="form-row">
+        <label class="{{ 'has-error' if errors.name }}">
+          Имя
+          <input type="text" name="name" value="{{ form.name }}" maxlength="60" required
+                 autocomplete="name" placeholder="Как к вам обращаться">
+          {% if errors.name %}<span class="field-error">{{ errors.name }}</span>{% endif %}
+        </label>
+
+        <label class="{{ 'has-error' if errors.phone }}">
+          Телефон
+          <input type="tel" name="phone" value="{{ form.phone }}" maxlength="20" required
+                 autocomplete="tel" placeholder="+375 25 777-77-77">
+          {% if errors.phone %}<span class="field-error">{{ errors.phone }}</span>{% endif %}
+        </label>
+      </div>
+
+      <div class="form-row">
+        <label class="{{ 'has-error' if errors.date }}">
+          Дата
+          <input type="date" name="date" value="{{ form.date }}" min="{{ today }}" max="{{ last_day }}" required>
+          {% if errors.date %}<span class="field-error">{{ errors.date }}</span>{% endif %}
+        </label>
+
+        <label class="{{ 'has-error' if errors.time }}">
+          Время
+          <select name="time" required>
+            {% for slot in slots %}
+              <option value="{{ slot }}" {% if slot == form.time %}selected{% endif %}>{{ slot }}</option>
+            {% endfor %}
+          </select>
+          {% if errors.time %}<span class="field-error">{{ errors.time }}</span>{% endif %}
+        </label>
+
+        <label class="{{ 'has-error' if errors.guests }}">
+          Гостей
+          <select name="guests">
+            {% for n in range(1, max_guests + 1) %}
+              <option value="{{ n }}" {% if form.guests|string == n|string %}selected{% endif %}>{{ n }}</option>
+            {% endfor %}
+          </select>
+          {% if errors.guests %}<span class="field-error">{{ errors.guests }}</span>{% endif %}
+        </label>
+      </div>
+
+      <label>
+        Пожелания
+        <input type="text" name="comment" value="{{ form.comment }}" maxlength="300"
+               placeholder="у окна, детский стул, день рождения">
+      </label>
+
+      <button type="submit" class="primary">Забронировать</button>
+    </form>
+  </section>
+
+  <aside class="booking-side">
+    <div class="booking-card">
+      <p class="footer-label">Адрес</p>
+      <p class="footer-text">{{ contacts.address }}<br>{{ contacts.city }}</p>
+      <p class="footer-label">Часы работы</p>
+      <p class="footer-text">{{ contacts.hours_week }}<br>{{ contacts.hours_weekend }}</p>
+      <p class="footer-label">Телефон</p>
+      <a class="footer-phone" href="tel:{{ contacts.phone_href }}">{{ contacts.phone_display }}</a>
+    </div>
+    <p class="booking-note">
+      Бронь бесплатная. Если планы изменились — позвоните, снимем без вопросов.
+    </p>
+  </aside>
+</div>
+
+{% endblock %}

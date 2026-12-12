@@ -21,7 +21,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from app.models import ORDER_STATUSES, ROLES  # noqa: E402
+from app.models import ORDER_STATUSES, RESERVATION_STATUSES, ROLES  # noqa: E402
 from app.schemas import (  # noqa: E402
     AdminOrderStatusForm,
     AdminProductForm,
@@ -164,6 +164,29 @@ ROUTES: list[Route] = [
         body="OrderForm", redirect=True, auth="user",
         extra={"responses": {"429": {"$ref": "#/components/responses/TooManyRequests"}}},
     ),
+    # ---------------- бронь столика ----------------
+    Route("get", "/booking", "shop", "Форма брони столика",
+          "Публичная форма: гость бронирует стол без входа. Поля — имя, телефон, "
+          "дата, время из списка слотов, число гостей и пожелания.",
+          page=True),
+    Route(
+        "post", "/booking", "shop",
+        "Забронировать столик",
+        "Публичная (без входа) запись брони. Каждое поле проверяется на сервере: "
+        "телефон приводится к виду `+375XXXXXXXXX` и сверяется с шаблоном, дата — "
+        "не в прошлом и не дальше 60 дней, время — только из списка слотов "
+        "(10:00…20:30), гостей 1…12. При ошибке возвращается 400 с подсветкой полей, "
+        "при успехе — 303 на страницу подтверждения с публичным номером `ST-XXXXXX`.",
+        body="BookingForm", redirect=True,
+        extra={"responses": {"400": {"$ref": "#/components/responses/BadRequest"}}},
+    ),
+    Route("get", "/booking/{public_id}", "shop", "Подтверждение брони",
+          "Показывает бронь по публичному номеру. Номер случайный, а не id — "
+          "перебрать чужие брони нельзя. Неизвестный номер — 404.",
+          page=True,
+          params=[{"name": "public_id", "in": "path", "required": True,
+                   "schema": {"type": "string", "pattern": "^ST-[0-9A-F]{6}$"}}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
     # ---------------- аутентификация ----------------
     Route("get", "/register", "auth", "Страница регистрации",
           "Форма регистрации. Роль всегда `user` — получить `admin` через HTTP невозможно.",
@@ -296,6 +319,19 @@ ROUTES: list[Route] = [
           "Попытка прыгнуть через шаг отклоняется, событие пишется в аудит.",
           body="AdminOrderStatusForm", redirect=True, auth="admin",
           params=[{"name": "order_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("get", "/admin/reservations", "admin", "Список броней",
+          "Брони столиков, ближайшие сверху. Фильтр по статусу.",
+          page=True, auth="admin",
+          params=[{"name": "status", "in": "query", "required": False,
+                   "schema": {"type": "string", "enum": list(RESERVATION_STATUSES)},
+                   "description": "Фильтр по статусу"}]),
+    Route("post", "/admin/reservations/{res_id}/status", "admin", "Сменить статус брони",
+          "Разрешены только переходы из `RESERVATION_TRANSITIONS`: "
+          "new → confirmed|cancelled, confirmed → done|cancelled. "
+          "Прыжок через шаг отклоняется и пишется в аудит.",
+          body="AdminReservationStatusForm", redirect=True, auth="admin",
+          params=[{"name": "res_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
           extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
     Route("get", "/admin/users", "admin", "Список пользователей", "", page=True, auth="admin"),
     Route("post", "/admin/users/{user_id}", "admin", "Изменить роль или заблокировать",
@@ -444,6 +480,37 @@ def build_spec() -> dict[str, Any]:
         },
         "required": ["csrf_token"],
         "example": {"qty_1": "2", "qty_3": "1", "comment": "К 18:00", "csrf_token": "..."},
+    }
+
+    schemas["BookingForm"] = {
+        "type": "object",
+        "description": (
+            "Форма брони. Все поля, кроме `comment`, обязательны. Неизвестные ключи "
+            "игнорируются (mass assignment)."
+        ),
+        "properties": {
+            "name": {"type": "string", "minLength": 2, "maxLength": 60},
+            "phone": {"type": "string", "maxLength": 20,
+                      "description": "Любой вид: +375 25 777-77-77, 80257777777; на сервере нормализуется"},
+            "date": {"type": "string", "format": "date", "description": "YYYY-MM-DD, не в прошлом, до +60 дней"},
+            "time": {"type": "string", "enum": [f"{h:02d}:{m:02d}" for h in range(10, 21) for m in (0, 30)]},
+            "guests": {"type": "integer", "minimum": 1, "maximum": 12, "default": 2},
+            "comment": {"type": "string", "maxLength": 300},
+            "csrf_token": dict(CSRF_PROPERTY),
+        },
+        "required": ["name", "phone", "date", "time", "csrf_token"],
+        "example": {"name": "Анна", "phone": "+375 25 777-77-77", "date": "2026-12-13",
+                    "time": "19:00", "guests": 3, "comment": "у окна", "csrf_token": "..."},
+    }
+
+    schemas["AdminReservationStatusForm"] = {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string", "enum": list(RESERVATION_STATUSES)},
+            "csrf_token": dict(CSRF_PROPERTY),
+        },
+        "required": ["status", "csrf_token"],
+        "additionalProperties": False,
     }
 
     schemas["CsrfOnlyForm"] = {

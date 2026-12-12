@@ -225,6 +225,96 @@
         ]
       }
     },
+    "/booking": {
+      "get": {
+        "tags": [
+          "shop"
+        ],
+        "summary": "Форма брони столика",
+        "operationId": "get_booking",
+        "responses": {
+          "200": {
+            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Публичная форма: гость бронирует стол без входа. Поля — имя, телефон, дата, время из списка слотов, число гостей и пожелания.",
+        "security": []
+      },
+      "post": {
+        "tags": [
+          "shop"
+        ],
+        "summary": "Забронировать столик",
+        "operationId": "post_booking",
+        "responses": {
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "description": "Публичная (без входа) запись брони. Каждое поле проверяется на сервере: телефон приводится к виду `+375XXXXXXXXX` и сверяется с шаблоном, дата — не в прошлом и не дальше 60 дней, время — только из списка слотов (10:00…20:30), гостей 1…12. При ошибке возвращается 400 с подсветкой полей, при успехе — 303 на страницу подтверждения с публичным номером `ST-XXXXXX`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/BookingForm"
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/booking/{public_id}": {
+      "get": {
+        "tags": [
+          "shop"
+        ],
+        "summary": "Подтверждение брони",
+        "operationId": "get_booking_public_id",
+        "responses": {
+          "200": {
+            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "description": "Показывает бронь по публичному номеру. Номер случайный, а не id — перебрать чужие брони нельзя. Неизвестный номер — 404.",
+        "parameters": [
+          {
+            "name": "public_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^ST-[0-9A-F]{6}$"
+            }
+          }
+        ],
+        "security": []
+      }
+    },
     "/register": {
       "get": {
         "tags": [
@@ -1295,6 +1385,102 @@
         ]
       }
     },
+    "/admin/reservations": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Список броней",
+        "operationId": "get_admin_reservations",
+        "responses": {
+          "200": {
+            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          }
+        },
+        "description": "Брони столиков, ближайшие сверху. Фильтр по статусу.",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "new",
+                "confirmed",
+                "cancelled",
+                "done"
+              ]
+            },
+            "description": "Фильтр по статусу"
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/admin/reservations/{res_id}/status": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Сменить статус брони",
+        "operationId": "post_admin_reservations_res_id_status",
+        "responses": {
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "description": "Разрешены только переходы из `RESERVATION_TRANSITIONS`: new → confirmed|cancelled, confirmed → done|cancelled. Прыжок через шаг отклоняется и пишется в аудит.",
+        "parameters": [
+          {
+            "name": "res_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminReservationStatusForm"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/admin/users": {
       "get": {
         "tags": [
@@ -1738,6 +1924,107 @@
           "comment": "К 18:00",
           "csrf_token": "..."
         }
+      },
+      "BookingForm": {
+        "type": "object",
+        "description": "Форма брони. Все поля, кроме `comment`, обязательны. Неизвестные ключи игнорируются (mass assignment).",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 60
+          },
+          "phone": {
+            "type": "string",
+            "maxLength": 20,
+            "description": "Любой вид: +375 25 777-77-77, 80257777777; на сервере нормализуется"
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "description": "YYYY-MM-DD, не в прошлом, до +60 дней"
+          },
+          "time": {
+            "type": "string",
+            "enum": [
+              "10:00",
+              "10:30",
+              "11:00",
+              "11:30",
+              "12:00",
+              "12:30",
+              "13:00",
+              "13:30",
+              "14:00",
+              "14:30",
+              "15:00",
+              "15:30",
+              "16:00",
+              "16:30",
+              "17:00",
+              "17:30",
+              "18:00",
+              "18:30",
+              "19:00",
+              "19:30",
+              "20:00",
+              "20:30"
+            ]
+          },
+          "guests": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "default": 2
+          },
+          "comment": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "csrf_token": {
+            "type": "string",
+            "description": "CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST отклоняется с 403."
+          }
+        },
+        "required": [
+          "name",
+          "phone",
+          "date",
+          "time",
+          "csrf_token"
+        ],
+        "example": {
+          "name": "Анна",
+          "phone": "+375 25 777-77-77",
+          "date": "2026-12-13",
+          "time": "19:00",
+          "guests": 3,
+          "comment": "у окна",
+          "csrf_token": "..."
+        }
+      },
+      "AdminReservationStatusForm": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "new",
+              "confirmed",
+              "cancelled",
+              "done"
+            ]
+          },
+          "csrf_token": {
+            "type": "string",
+            "description": "CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST отклоняется с 403."
+          }
+        },
+        "required": [
+          "status",
+          "csrf_token"
+        ],
+        "additionalProperties": false
       },
       "CsrfOnlyForm": {
         "type": "object",

@@ -22,6 +22,13 @@ def _money(cents: int) -> str:
     return f"{cents / 100:,.2f}".replace(",", "\u00a0").replace(".", ",")
 
 
+RESERVATION_LABELS = {
+    "new": "Новая",
+    "confirmed": "Подтверждена",
+    "cancelled": "Отменена",
+    "done": "Пришёл",
+}
+
 STATUS_LABELS = {
     "new": "Новый",
     "confirmed": "Подтверждён",
@@ -113,6 +120,8 @@ templates.env.globals.update(
     group_products=group_products,
     section_title=section_title,
     status_labels=STATUS_LABELS,
+    reservation_labels=RESERVATION_LABELS,
+    reservation_statuses=tuple(RESERVATION_LABELS),
     statuses=ORDER_STATUSES,
     admin_base=settings.admin_base,
     site_name=SITE_NAME,

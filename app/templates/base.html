@@ -21,6 +21,7 @@
   </a>
   <nav>
     <a href="/">Меню</a>
+    <a href="/booking">Бронь</a>
     {% if user %}
       <a href="/account">Кабинет</a>
       {% if user.role == 'admin' %}<a href="{{ admin_base }}/">Админка</a>{% endif %}
@@ -59,7 +60,7 @@
 
     <div class="footer-col">
       <p class="footer-label">Столик</p>
-      <a class="footer-cta" href="tel:{{ contacts.phone_href }}">Забронировать стол</a>
+      <a class="footer-cta" href="/booking">Забронировать стол</a>
       <a class="footer-phone" href="tel:{{ contacts.phone_href }}">{{ contacts.phone_display }}</a>
     </div>
   </div>

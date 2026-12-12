@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Бронь {{ reservation.public_id }} — {{ site_name }}{% endblock %}
+{% block content %}
+
+<div class="booking-done">
+  <div class="booking-tick" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor"
+         stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 12.5 9.5 18 20 6.5"/>
+    </svg>
+  </div>
+
+  <h1>Столик забронирован</h1>
+  <p class="booking-lead">
+    Номер брони <strong>{{ reservation.public_id }}</strong>. Перезвоним на
+    {{ reservation.phone_display }} и подтвердим — обычно в течение получаса.
+  </p>
+
+  <dl class="booking-summary">
+    <div><dt>Когда</dt><dd>{{ reservation.when_label }}</dd></div>
+    <div><dt>Гостей</dt><dd>{{ reservation.guests }}</dd></div>
+    <div><dt>Имя</dt><dd>{{ reservation.name }}</dd></div>
+    {% if reservation.comment %}
+      <div><dt>Пожелания</dt><dd>{{ reservation.comment }}</dd></div>
+    {% endif %}
+    <div><dt>Адрес</dt><dd>{{ contacts.address }}, {{ contacts.city }}</dd></div>
+  </dl>
+
+  <p class="booking-note">
+    Сохраните номер брони. Если планы изменились —
+    <a href="tel:{{ contacts.phone_href }}">{{ contacts.phone_display }}</a>.
+  </p>
+
+  <p class="back"><a href="/">← вернуться к меню</a></p>
+</div>
+
+{% endblock %}

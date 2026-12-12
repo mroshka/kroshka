@@ -1,0 +1,59 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_content %}
+<h1>Брони столиков <span class="muted small">({{ total }})</span></h1>
+
+<form method="get" action="{{ admin_base }}/reservations" class="order-box">
+  <label class="grow">Фильтр по статусу
+    <select name="status">
+      <option value="">все</option>
+      {% for s in reservation_statuses %}
+        <option value="{{ s }}" {% if status_filter == s %}selected{% endif %}>{{ reservation_labels[s] }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Показать</button>
+</form>
+
+<table>
+  <thead>
+    <tr><th>Номер</th><th>Когда</th><th>Гостей</th><th>Гость</th><th>Телефон</th><th>Статус</th><th></th></tr>
+  </thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td class="nowrap">{{ r.public_id }}</td>
+      <td class="nowrap">{{ r.when_label }}</td>
+      <td>{{ r.guests }}</td>
+      <td>
+        {{ r.name }}
+        {% if r.comment %}<br><span class="small muted">{{ r.comment }}</span>{% endif %}
+      </td>
+      <td class="nowrap"><a href="tel:{{ r.phone }}">{{ r.phone_display }}</a></td>
+      <td><span class="badge st-{{ r.status }}">{{ reservation_labels[r.status] }}</span></td>
+      <td class="actions">
+        {% for next_status in reservation_statuses %}
+          {% if next_status != r.status and next_status != 'new' %}
+            <form method="post" action="{{ admin_base }}/reservations/{{ r.id }}/status" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="status" value="{{ next_status }}">
+              <button type="submit" class="link small">{{ reservation_labels[next_status] }}</button>
+            </form>
+          {% endif %}
+        {% endfor %}
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7" class="muted">Броней нет</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if pages > 1 %}
+<nav class="pager">
+  {% for n in range(1, pages + 1) %}
+    <a href="{{ admin_base }}/reservations?p={{ n }}{% if status_filter %}&status={{ status_filter }}{% endif %}"
+       class="{{ 'active' if n == page_no else '' }}">{{ n }}</a>
+  {% endfor %}
+</nav>
+{% endif %}
+{% endblock %}

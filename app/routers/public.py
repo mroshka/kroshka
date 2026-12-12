@@ -1,6 +1,8 @@
-"""Публичная часть: витрина и оформление заявки."""
+"""Публичная часть: витрина, оформление заявки, бронь столика."""
 from __future__ import annotations
 
+import re
+from datetime import date, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -9,7 +11,7 @@ from sqlalchemy import select
 
 from ..auth import audit, flash
 from ..deps import ContextDep, DbDep, csrf_protect, require_user
-from ..models import Order, OrderItem, Product, User
+from ..models import Order, OrderItem, Product, Reservation, User
 from ..security import clean_text
 import secrets
 from ..templating import render
@@ -124,3 +126,158 @@ async def create_order(
     audit(db, request, "order.create", actor=user, target=order.public_id, detail=f"total={total}")
     flash(request, f"Заказ {order.public_id} принят. Мы свяжемся с вами.")
     return RedirectResponse("/account", status_code=303)
+
+
+# ---------------------------------------------------------------------------
+# Бронь столика
+# ---------------------------------------------------------------------------
+# Публичная форма: гость бронирует без входа. Значит, всё, что приходит,
+# недоверенное — валидируем на сервере каждое поле и ничего не берём из формы
+# «как есть». Телефон приводим к одному виду, дату и время сверяем со списком
+# слотов, а не парсим «как получится».
+
+BOOKING_SLOTS = tuple(
+    f"{hour:02d}:{minute:02d}" for hour in range(10, 21) for minute in (0, 30)
+)  # 10:00 … 20:30
+BOOKING_HORIZON_DAYS = 60
+BOOKING_MAX_GUESTS = 12
+PHONE_RE = re.compile(r"^\+375(?:25|29|33|44)\d{7}$")
+
+
+def _norm_phone(raw: str) -> str:
+    """+375 25 777-77-77 / 80257777777 / 375257777777 -> +375257777777."""
+    digits = re.sub(r"[^\d+]", "", raw or "")
+    if digits.startswith("80"):
+        digits = "+375" + digits[2:]
+    elif digits.startswith("375"):
+        digits = "+" + digits
+    return digits
+
+
+def _booking_form_values(form) -> dict[str, str]:
+    """Только известные поля. Всё остальное из формы игнорируется."""
+    out: dict[str, str] = {}
+    for field, limit in (
+        ("name", 60), ("phone", 20), ("date", 10), ("time", 5), ("guests", 2), ("comment", 300),
+    ):
+        value = form.get(field)
+        out[field] = clean_text(value, limit) if isinstance(value, str) else ""
+    return out
+
+
+def _validate_booking(values: dict[str, str]) -> tuple[dict[str, object], dict[str, str]]:
+    """Возвращает (очищенные данные, ошибки по полям)."""
+    errors: dict[str, str] = {}
+    today = date.today()
+
+    name = values["name"]
+    if len(name) < 2:
+        errors["name"] = "Как к вам обращаться? Минимум 2 символа."
+
+    phone = _norm_phone(values["phone"])
+    if not PHONE_RE.match(phone):
+        errors["phone"] = "Телефон в формате +375 25 777-77-77."
+
+    raw_date = values["date"]
+    parsed: date | None = None
+    try:
+        parsed = date.fromisoformat(raw_date)
+    except ValueError:
+        errors["date"] = "Выберите дату."
+    else:
+        if parsed < today:
+            errors["date"] = "Дата уже прошла."
+        elif parsed > today + timedelta(days=BOOKING_HORIZON_DAYS):
+            errors["date"] = f"Бронируем не дальше чем на {BOOKING_HORIZON_DAYS} дней."
+
+    when = values["time"]
+    if when not in BOOKING_SLOTS:
+        errors["time"] = "Выберите время из списка."
+
+    guests_raw = values["guests"] or "2"
+    if not guests_raw.isdigit():
+        errors["guests"] = "Сколько вас человек?"
+        guests = 2
+    else:
+        guests = int(guests_raw)
+        if guests < 1 or guests > BOOKING_MAX_GUESTS:
+            errors["guests"] = f"От 1 до {BOOKING_MAX_GUESTS} гостей. Больше — позвоните нам."
+
+    data: dict[str, object] = {
+        "name": name,
+        "phone": phone,
+        "date": parsed.isoformat() if parsed else raw_date,
+        "time": when,
+        "guests": guests,
+        "comment": values["comment"],
+    }
+    return data, errors
+
+
+@router.get("/booking")
+def booking_page(request: Request, _ctx: ContextDep):
+    viewer = getattr(request.state, "view_user", None)
+    form = {
+        "name": getattr(viewer, "display_name", "") if viewer else "",
+        "phone": "",
+        "date": date.today().isoformat(),
+        "time": "18:00",
+        "guests": "2",
+        "comment": "",
+    }
+    return render(
+        request,
+        "booking.html",
+        page="booking",
+        form=form,
+        errors={},
+        slots=BOOKING_SLOTS,
+        max_guests=BOOKING_MAX_GUESTS,
+        horizon=BOOKING_HORIZON_DAYS,
+        today=date.today().isoformat(),
+        last_day=(date.today() + timedelta(days=BOOKING_HORIZON_DAYS)).isoformat(),
+    )
+
+
+@router.post("/booking")
+async def booking_create(request: Request, db: DbDep, _ctx: ContextDep, _csrf: Annotated[None, Depends(csrf_protect)]):
+    form = await request.form()
+    values = _booking_form_values(form)
+    data, errors = _validate_booking(values)
+
+    if errors:
+        return render(
+            request,
+            "booking.html",
+            status_code=400,
+            page="booking",
+            form=values,
+            errors=errors,
+            slots=BOOKING_SLOTS,
+            max_guests=BOOKING_MAX_GUESTS,
+            horizon=BOOKING_HORIZON_DAYS,
+            today=date.today().isoformat(),
+            last_day=(date.today() + timedelta(days=BOOKING_HORIZON_DAYS)).isoformat(),
+        )
+
+    reservation = Reservation(
+        public_id="ST-" + secrets.token_hex(3).upper(),
+        name=str(data["name"]),
+        phone=str(data["phone"]),
+        date=str(data["date"]),
+        time=str(data["time"]),
+        guests=int(data["guests"]),  # type: ignore[arg-type]
+        comment=str(data["comment"]),
+        status="new",
+    )
+    db.add(reservation)
+    audit(db, request, "reservation.create", target=reservation.public_id, detail=f"{data['date']} {data['time']}")
+    return RedirectResponse(f"/booking/{reservation.public_id}", status_code=303)
+
+
+@router.get("/booking/{public_id}")
+def booking_done(public_id: str, request: Request, db: DbDep, _ctx: ContextDep):
+    reservation = db.scalar(select(Reservation).where(Reservation.public_id == public_id))
+    if reservation is None:
+        raise HTTPException(status_code=404)
+    return render(request, "booking_done.html", page="booking", reservation=reservation)

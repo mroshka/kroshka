@@ -1,0 +1,214 @@
+"""Бронь столика: публичная форма без входа — значит проверяем каждое поле.
+
+Что важно доказать:
+  * валидная бронь сохраняется, номер публичный и не равен id;
+  * телефон приводится к одному виду (+375XXXXXXXXX) — иначе один гость
+    окажется в базе тремя записями;
+  * дата в прошлом, время вне слотов, гости вне диапазона — отказ;
+  * без CSRF-токена форма не принимается;
+  * имя с HTML не превращается в разметку (autoescape);
+  * чужая/несуществующая бронь по номеру не отдаётся.
+"""
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.models import Reservation
+
+from .conftest import (  # noqa: F401
+    ADMIN_EMAIL,
+    ADMIN_PASSWORD,
+    CSRF_RE,
+    USER_PASSWORD,
+    client,
+    db,
+    login,
+    make_admin,
+    make_user,
+)
+
+
+def _csrf(client: TestClient, path: str = "/booking") -> str:
+    html = client.get(path).text
+    m = CSRF_RE.search(html)
+    assert m, f"нет csrf на {path}"
+    return m.group(1)
+
+
+def _tomorrow() -> str:
+    return (date.today() + timedelta(days=1)).isoformat()
+
+
+def _payload(token: str, **over) -> dict[str, str]:
+    data = {
+        "csrf_token": token,
+        "name": "Анна Петрова",
+        "phone": "+375 25 777-77-77",
+        "date": _tomorrow(),
+        "time": "19:00",
+        "guests": "3",
+        "comment": "столик у окна",
+    }
+    data.update(over)
+    return data
+
+
+def test_booking_page_renders_for_anonymous(client: TestClient):
+    r = client.get("/booking")
+    assert r.status_code == 200
+    assert 'name="csrf_token"' in r.text
+    assert "Забронировать" in r.text
+
+
+def test_valid_booking_is_saved(client: TestClient, db):
+    token = _csrf(client)
+    r = client.post("/booking", data=_payload(token), follow_redirects=False)
+    assert r.status_code == 303
+    assert "/booking/ST-" in r.headers["location"]
+
+    row = db.scalar(select(Reservation))
+    assert row is not None
+    assert row.name == "Анна Петрова"
+    assert row.guests == 3
+    assert row.status == "new"
+    # телефон нормализован, хотя в форме были пробелы и дефисы
+    assert row.phone == "+375257777777"
+    assert row.public_id != str(row.id)
+    assert row.public_id.startswith("ST-")
+
+
+def test_phone_is_normalized_to_single_form(client: TestClient, db):
+    for raw in ("+375 25 777-77-77", "80257777777", "375257777777", "+375(25)7777777"):
+        token = _csrf(client)
+        client.post("/booking", data=_payload(token, phone=raw), follow_redirects=False)
+    rows = db.scalars(select(Reservation)).all()
+    assert len(rows) == 4
+    assert {r.phone for r in rows} == {"+375257777777"}
+
+
+def test_phone_display_is_human_readable(client: TestClient, db):
+    token = _csrf(client)
+    client.post("/booking", data=_payload(token), follow_redirects=False)
+    row = db.scalar(select(Reservation))
+    assert row.phone_display == "+375 25 777-77-77"
+
+
+def test_bad_phone_rejected(client: TestClient, db):
+    token = _csrf(client)
+    r = client.post("/booking", data=_payload(token, phone="12345"))
+    assert r.status_code == 400
+    assert "Телефон в формате" in r.text
+    assert db.scalar(select(Reservation)) is None
+
+
+def test_past_date_rejected(client: TestClient, db):
+    token = _csrf(client)
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    r = client.post("/booking", data=_payload(token, date=yesterday))
+    assert r.status_code == 400
+    assert "Дата уже прошла" in r.text
+    assert db.scalar(select(Reservation)) is None
+
+
+def test_date_beyond_horizon_rejected(client: TestClient, db):
+    token = _csrf(client)
+    far = (date.today() + timedelta(days=365)).isoformat()
+    r = client.post("/booking", data=_payload(token, date=far))
+    assert r.status_code == 400
+    assert db.scalar(select(Reservation)) is None
+
+
+def test_time_outside_slots_rejected(client: TestClient, db):
+    token = _csrf(client)
+    r = client.post("/booking", data=_payload(token, time="03:15"))
+    assert r.status_code == 400
+    assert "время из списка" in r.text
+    assert db.scalar(select(Reservation)) is None
+
+
+def test_guests_out_of_range_rejected(client: TestClient, db):
+    token = _csrf(client)
+    for bad in ("0", "13", "999"):
+        r = client.post("/booking", data=_payload(token, guests=bad))
+        assert r.status_code == 400
+    assert db.scalar(select(Reservation)) is None
+
+
+def test_booking_requires_csrf(client: TestClient, db):
+    r = client.post("/booking", data=_payload("подделка"))
+    assert r.status_code == 403
+    assert db.scalar(select(Reservation)) is None
+
+
+def test_name_is_escaped_in_confirmation(client: TestClient):
+    token = _csrf(client)
+    r = client.post(
+        "/booking",
+        data=_payload(token, name="<script>alert(1)</script>"),
+        follow_redirects=True,
+    )
+    assert r.status_code == 200
+    assert "<script>alert(1)</script>" not in r.text
+    assert "&lt;script&gt;" in r.text
+
+
+def test_unknown_booking_number_is_404(client: TestClient):
+    assert client.get("/booking/ST-000000").status_code == 404
+
+
+def test_confirmation_page_shows_details(client: TestClient):
+    token = _csrf(client)
+    r = client.post("/booking", data=_payload(token), follow_redirects=True)
+    assert r.status_code == 200
+    assert "Столик забронирован" in r.text
+    assert "Анна Петрова" in r.text
+    assert "19:00" in r.text
+
+
+def test_admin_sees_reservations(client: TestClient, db):
+    token = _csrf(client)
+    client.post("/booking", data=_payload(token), follow_redirects=False)
+
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
+    r = client.get("/admin/reservations")
+    assert r.status_code == 200
+    assert "Анна Петрова" in r.text
+
+
+def test_admin_status_transition_is_guarded(client: TestClient, db):
+    token = _csrf(client)
+    client.post("/booking", data=_payload(token), follow_redirects=False)
+    row = db.scalar(select(Reservation))
+
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
+    admin_token = _csrf(client, "/admin/reservations")
+
+    # new -> done напрямую нельзя, только new -> confirmed
+    r = client.post(
+        f"/admin/reservations/{row.id}/status",
+        data={"csrf_token": admin_token, "status": "done"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    db.refresh(row)
+    assert row.status == "new"
+
+    r = client.post(
+        f"/admin/reservations/{row.id}/status",
+        data={"csrf_token": admin_token, "status": "confirmed"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    db.refresh(row)
+    assert row.status == "confirmed"
+
+
+def test_reservations_page_requires_admin(client: TestClient, db):
+    make_user("guest2@bakery.test")
+    login(client, "guest2@bakery.test", USER_PASSWORD)
+    assert client.get("/admin/reservations").status_code == 404
