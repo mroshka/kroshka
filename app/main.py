@@ -124,6 +124,16 @@ def robots() -> PlainTextResponse:
     return PlainTextResponse("User-agent: *\nDisallow: /\n", headers={"Cache-Control": "public, max-age=3600"})
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> RedirectResponse:
+    """Браузеры спрашивают /favicon.ico даже при наличии <link rel="icon">.
+
+    Отдаём редирект на SVG вместо 404: без этого в логах копится шум,
+    а во вкладке остаётся пустой лист.
+    """
+    return RedirectResponse("/static/favicon.svg", status_code=308)
+
+
 app.include_router(api.router)          # JSON API, только чтение каталога
 app.include_router(public.router)
 app.include_router(auth.router)

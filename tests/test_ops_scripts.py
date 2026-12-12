@@ -108,3 +108,17 @@ def test_totp_code_complains_when_file_is_empty() -> None:
         path.write_text("здесь ничего нет\n", encoding="utf-8")
         with pytest.raises(SystemExit):
             read_secret(path)
+
+
+def test_prod_ready_check_runs_and_reports() -> None:
+    """Проверка готовности к публикации не падает и печатает вердикт."""
+    import subprocess
+
+    out = subprocess.run(
+        [sys.executable, "-m", "scripts.check_prod_ready"],
+        capture_output=True,
+        text=True,
+    )
+    assert out.returncode in (0, 1), out.stderr
+    assert "Итог:" in out.stdout
+    assert "КРИТИЧНО" in out.stdout

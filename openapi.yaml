@@ -1266,6 +1266,22 @@ paths:
       description: 'Один общий запрет `Disallow: /` — и ни одного конкретного пути. Перечислять закрытые
         разделы в robots.txt нельзя: это готовая карта для сканера.'
       security: []
+  /favicon.ico:
+    get:
+      tags:
+      - service
+      summary: Иконка сайта
+      operationId: get_favicon.ico
+      responses:
+        '200':
+          description: Успех
+          content:
+            text/plain:
+              schema:
+                type: string
+      description: Редирект 308 на `/static/favicon.svg`. Нужен потому, что браузеры просят `/favicon.ico`
+        даже при наличии `<link rel="icon">`, а 404 в логах — лишний шум.
+      security: []
 components:
   schemas:
     RegisterForm:

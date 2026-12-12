@@ -405,10 +405,20 @@ TOTP остаётся в проекте, но как **резервный** сп
 
 # выкинуть всех: сессии + доверие к устройствам
 .venv/bin/python -m scripts.revoke_sessions --all --devices
+
+# готовность к публикации: что включить и закрыть перед хостингом
+.venv/bin/python -m scripts.check_prod_ready
+
+# обход всех страниц (0 ошибок сервера) и сквозной сценарий покупателя
+.venv/bin/python -m scripts.audit_crawl
+.venv/bin/python -m scripts.audit_flow
+.venv/bin/python -m scripts.audit_flow --cleanup   # убрать тестовые учётки после прогона
 ```
 
 План на случай инцидента — [`docs/РЕАГИРОВАНИЕ.md`](docs/РЕАГИРОВАНИЕ.md):
 что гасить первым, какие команды, что делать с ключами и бэкапом.
+Чек-лист выкладки — [`docs/ПЕРЕД-ХОСТИНГОМ.md`](docs/ПЕРЕД-ХОСТИНГОМ.md):
+`APP_ENV`, ключи, `TRUSTED_HOSTS`, периметр админки, HTTPS, проверки после старта.
 
 ---
 
@@ -538,7 +548,7 @@ curl -s http://127.0.0.1:8000/api/v1/products | head -c 400
 ## Тесты
 
 ```bash
-.venv/bin/python -m pytest -q      # 192 теста, ~12 секунд
+.venv/bin/python -m pytest -q      # 193 теста, ~12 секунд
 ```
 
 Покрыто: CSRF (три сценария), RBAC, IDOR, mass assignment, подмена цены,
