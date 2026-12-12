@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -13,7 +14,9 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
+from .. import admin_shield
 from ..auth import audit, authenticate, flash, grant_sudo, revoke_all_user_sessions
+from ..config import settings
 from ..deps import DbDep, csrf_protect, require_admin, require_sudo
 from ..models import (
     ORDER_TRANSITIONS,
@@ -21,11 +24,13 @@ from ..models import (
     RESERVATION_TRANSITIONS,
     ROLE_ADMIN,
     AuditLog,
+    IntrusionStrike,
     Order,
     OrderItem,
     Product,
     Reservation,
     User,
+    UserSession,
     utcnow,
 )
 from ..schemas import (
@@ -69,7 +74,50 @@ def dashboard(request: Request, db: DbDep, admin: AdminDep):
         or 0,
     }
     recent = db.scalars(select(Order).order_by(Order.created_at.desc()).limit(10)).all()
-    return render(request, "admin/dashboard.html", page="admin", admin=admin, stats=stats, recent=recent)
+
+    # --- блок «Безопасность»: состояние Admin Shield прямо на дашборде ---
+    day_ago = utcnow() - timedelta(hours=24)
+    security = {
+        "locked": admin_shield.is_locked(),
+        "blocked": admin_shield.blocked_ips(db),
+        "strikes_24h": db.scalar(
+            select(func.count(IntrusionStrike.id)).where(IntrusionStrike.ts >= day_ago)
+        )
+        or 0,
+        "failed_24h": db.scalar(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.event.in_(("login.fail", "login.admin_locked", "admin.sudo_required")),
+                AuditLog.ts >= day_ago,
+            )
+        )
+        or 0,
+        "admin_sessions": db.scalar(
+            select(func.count(UserSession.id)).where(
+                UserSession.user_id == admin.id,
+                UserSession.revoked_at.is_(None),
+                UserSession.expires_at > utcnow(),
+            )
+        )
+        or 0,
+        "last_admin_login": db.scalar(
+            select(AuditLog)
+            .where(AuditLog.event == "login.admin_ok")
+            .order_by(AuditLog.id.desc())
+            .limit(1)
+        ),
+        "session_minutes": settings.admin_session_minutes,
+        "idle_minutes": settings.admin_idle_minutes,
+    }
+
+    return render(
+        request,
+        "admin/dashboard.html",
+        page="admin",
+        admin=admin,
+        stats=stats,
+        recent=recent,
+        security=security,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +135,7 @@ def product_new_page(request: Request, admin: AdminDep):
 
 
 @router.post("/products/new")
-async def product_create(request: Request, db: DbDep, admin: AdminDep, _csrf: CsrfDep):
+async def product_create(request: Request, db: DbDep, admin: SudoDep, _csrf: CsrfDep):
     form = await request.form()
     raw = {
         "name": form.get("name") or "",
@@ -153,7 +201,7 @@ def product_edit_page(product_id: int, request: Request, db: DbDep, admin: Admin
 
 
 @router.post("/products/{product_id}/edit")
-async def product_update(product_id: int, request: Request, db: DbDep, admin: AdminDep, _csrf: CsrfDep):
+async def product_update(product_id: int, request: Request, db: DbDep, admin: SudoDep, _csrf: CsrfDep):
     product = db.get(Product, product_id)
     if product is None:
         raise HTTPException(status_code=404)
@@ -266,7 +314,7 @@ def order_view(order_id: int, request: Request, db: DbDep, admin: AdminDep):
 
 @router.post("/orders/{order_id}/status")
 async def order_status(
-    order_id: int, request: Request, db: DbDep, admin: AdminDep, _csrf: CsrfDep
+    order_id: int, request: Request, db: DbDep, admin: SudoDep, _csrf: CsrfDep
 ):
     order = db.get(Order, order_id)
     if order is None:
@@ -460,7 +508,7 @@ def reservations_list(
 
 @router.post("/reservations/{res_id}/status")
 async def reservation_status(
-    res_id: int, request: Request, db: DbDep, admin: AdminDep, _csrf: CsrfDep
+    res_id: int, request: Request, db: DbDep, admin: SudoDep, _csrf: CsrfDep
 ):
     res = db.get(Reservation, res_id)
     if res is None:

@@ -28,6 +28,7 @@ from .conftest import (  # noqa: F401
     login,
     make_admin,
     make_user,
+    sudo,
 )
 
 
@@ -188,6 +189,7 @@ def test_admin_status_transition_is_guarded(client: TestClient, db):
 
     make_admin()
     login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
+    sudo(client)
     admin_token = _csrf(client, "/admin/reservations")
 
     # new -> done напрямую нельзя, только new -> confirmed

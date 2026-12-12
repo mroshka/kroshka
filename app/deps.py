@@ -127,6 +127,18 @@ def require_admin(request: Request, db: DbDep, _ctx: ContextDep) -> User:
             db, request, "admin.access", outcome="deny", actor=user, detail=f"role={user.role} {request.url.path}"
         )
         raise HTTPException(status_code=404)
+
+    # Сессия, выданная не как админская (старая, до Admin Shield, или обычный
+    # вход), не имеет короткого срока и привязки к браузеру. В панель с ней
+    # нельзя: отправляем на вход, чтобы выдать правильную.
+    sess: UserSession | None = getattr(request.state, "session", None)
+    if sess is not None and not sess.is_admin:
+        auth.revoke_session(db, sess)
+        auth.audit_deny(db, request, "admin.session_upgrade", outcome="deny", actor=user)
+        raise HTTPException(
+            status_code=status.HTTP_303_SEE_OTHER,
+            headers={"Location": f"/login?next={safe_next_url(request.url.path, '/admin')}"},
+        )
     return user
 
 

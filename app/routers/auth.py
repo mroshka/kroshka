@@ -29,7 +29,7 @@ from ..auth import (
 )
 from ..config import settings
 from ..deps import ContextDep, DbDep, csrf_protect
-from ..models import User, utcnow
+from ..models import ROLE_ADMIN, User, utcnow
 from ..pii import ip_index
 from .. import crypto, guard, twofa
 from ..schemas import LoginForm, RegisterForm, error_message
@@ -153,13 +153,27 @@ async def login(
         return render(request, "login.html", page="login", error=LOGIN_FAIL_MESSAGE, form=raw, next=next_url)
 
     ip = client_ip(request)
-    ip_key = attempt_key("ip", ip)
-    acct_key = attempt_key("acct", data.email)
+    user = find_user_by_email(db, data.email)
+
+    # Для админа — отдельные счётчики и более жёсткие лимиты. Считаем их
+    # до проверки пароля: иначе перебор админки шёл бы по общим правилам.
+    is_admin_account = user is not None and user.role == ROLE_ADMIN
+    if is_admin_account:
+        ip_key = attempt_key("admin_ip", ip)
+        acct_key = attempt_key("admin_acct", data.email)
+        max_ip = settings.admin_login_max_per_ip
+        max_acct = settings.admin_login_max_per_account
+    else:
+        ip_key = attempt_key("ip", ip)
+        acct_key = attempt_key("acct", data.email)
+        max_ip = settings.login_max_per_ip
+        max_acct = settings.login_max_per_account
+
     prune_attempts(db)
 
     retry = throttle_retry_after(
         db,
-        [(ip_key, settings.login_max_per_ip), (acct_key, settings.login_max_per_account)],
+        [(ip_key, max_ip), (acct_key, max_acct)],
         settings.login_window_minutes,
     )
     if retry:
@@ -169,8 +183,6 @@ async def login(
             headers={"Retry-After": str(retry)},
             detail="Слишком много попыток входа. Попробуйте позже.",
         )
-
-    user = find_user_by_email(db, data.email)
 
     # --- блокировка аккаунта по серии неудач (независимо от IP) ---
     if user is not None and user.locked_until and user.locked_until > utcnow():
@@ -192,14 +204,19 @@ async def login(
         record_attempt(db, acct_key)
         if user is not None:
             user.failed_logins += 1
-            if user.failed_logins >= settings.login_max_per_account:
-                # Экспоненциальный backoff по аккаунту: 15 мин, 30 мин, 60 мин…
-                factor = min(2 ** (user.failed_logins - settings.login_max_per_account), 8)
-                user.locked_until = utcnow() + timedelta(minutes=settings.lockout_minutes * factor)
+            if user.failed_logins >= max_acct:
+                if is_admin_account:
+                    # Админку не «притормаживаем», а закрываем: 30 минут на аккаунт.
+                    # Для демонстрации это важнее удобства.
+                    user.locked_until = utcnow() + timedelta(minutes=settings.admin_lockout_minutes)
+                else:
+                    # Экспоненциальный backoff по аккаунту: 15 мин, 30 мин, 60 мин…
+                    factor = min(2 ** (user.failed_logins - settings.login_max_per_account), 8)
+                    user.locked_until = utcnow() + timedelta(minutes=settings.lockout_minutes * factor)
                 audit(
                     db,
                     request,
-                    "login.account_locked",
+                    "login.admin_locked" if is_admin_account else "login.account_locked",
                     outcome="deny",
                     actor_email=data.email,
                     detail=f"fails={user.failed_logins}",
@@ -229,7 +246,7 @@ async def login(
         if device is not None:
             guard.touch(db, device)
             resp = RedirectResponse(next_url, status_code=303)
-            create_session(db, request, resp, authed)
+            create_session(db, request, resp, authed, admin=is_admin_account)
             audit(
                 db,
                 request,
@@ -243,14 +260,26 @@ async def login(
         # Пароль верный, но выдаём только «полусессию» на несколько минут.
         resp = RedirectResponse(f"/login/2fa?next={quote(next_url, safe='')}", status_code=303)
         create_session(
-            db, request, resp, authed, verified=False, ttl_minutes=settings.totp_pending_minutes
+            db,
+            request,
+            resp,
+            authed,
+            verified=False,
+            ttl_minutes=settings.totp_pending_minutes,
+            admin=is_admin_account,
         )
         audit(db, request, "login.2fa_required", actor=authed, detail=f"ip#{ip_index(ip)[:8]}")
         return resp
 
     resp = RedirectResponse(next_url, status_code=303)
-    create_session(db, request, resp, authed)
-    audit(db, request, "login.ok", actor=authed, detail=f"ip#{ip_index(ip)[:8]}")
+    create_session(db, request, resp, authed, admin=is_admin_account)
+    audit(
+        db,
+        request,
+        "login.admin_ok" if is_admin_account else "login.ok",
+        actor=authed,
+        detail=f"ip#{ip_index(ip)[:8]}",
+    )
     log_security(db, request, authed, "login_success")
     return resp
 

@@ -10,6 +10,7 @@ from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .admin_shield import AdminShieldMiddleware
 from .config import APP_DIR, settings
 from .db import init_db
 from .headers import SecurityHeadersMiddleware
@@ -41,6 +42,11 @@ app.state.admin_base = settings.admin_base
 # Порядок: последний добавленный middleware — самый внешний.
 # BodyLimit снаружи всех: тело запроса отбрасывается до разбора форм,
 # чтобы «залил 50 МБ» не съедало память даже на этапе парсинга.
+# Admin Shield ставим ПЕРВЫМ по порядку добавления, чтобы он оказался
+# внутренним: сначала отсекаются слишком большие тела и проверяется Host,
+# и только потом honeypot/бан/замок. Ответы щита при этом уже получают
+# заголовки безопасности.
+app.add_middleware(AdminShieldMiddleware)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)

@@ -18,6 +18,7 @@ from .conftest import (
     make_admin,
     make_product,
     make_user,
+    sudo,
 )
 
 CSRF_RE = re.compile(r'name="csrf_token" value="([^"]+)"')
@@ -466,6 +467,7 @@ def test_inactive_product_cannot_be_ordered(client):
 def test_stored_xss_is_escaped(client):
     make_admin()
     login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    sudo(client)
     token = CSRF_RE.search(client.get("/admin/products/new").text).group(1)
     payload = "<script>alert('xss')</script><img src=x onerror=alert(1)>"
     client.post(

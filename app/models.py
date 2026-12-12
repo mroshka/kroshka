@@ -167,6 +167,13 @@ class UserSession(Base):
     # False = пароль проверен, но второй фактор ещё нет. Такую сессию нельзя использовать
     # для доступа к данным: load_context считает её анонимной.
     verified: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Админская сессия: короткий срок, короткий idle и привязка к браузеру.
+    # Отдельный флаг, а не проверка роли на каждом запросе: роль могут понизить,
+    # а сессия всё равно должна остаться админской по своим правилам.
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # HMAC(User-Agent) на момент входа. Не PII (необратим), нужен, чтобы
+    # украденная cookie не заработала в другом браузере.
+    ua_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
 
     user: Mapped[User] = relationship(back_populates="sessions")
 
@@ -416,6 +423,37 @@ class LoginAttempt(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     key: Mapped[str] = mapped_column(String(160), nullable=False)  # "ip:1.2.3.4" | "acct:user@x"
     ts: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class IntrusionStrike(Base):
+    """Обращение к «чужому» админ-пути: /wp-admin, /.env, /phpmyadmin.
+
+    Сканеры идут по словарю, и каждый такой запрос — это сигнал. Считаем
+    попадания по HMAC(IP): открытый адрес не храним, но одного и того же
+    сканера узнаём, пока живёт окно.
+    """
+
+    __tablename__ = "intrusion_strikes"
+    __table_args__ = (Index("ix_strike_ip_ts", "ip_hash", "ts"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ip_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    path: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    ts: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class BlockedIP(Base):
+    """Временный бан IP за сканирование. Хранится HMAC адреса, не сам адрес."""
+
+    __tablename__ = "blocked_ips"
+    __table_args__ = (Index("ix_block_until", "until"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ip_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    reason: Mapped[str] = mapped_column(String(120), default="honeypot", nullable=False)
+    hits: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    until: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 # Статусы брони столика. Граф переходов намеренно короткий: бронь либо

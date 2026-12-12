@@ -111,6 +111,17 @@ def make_product(slug: str = "hleb", name: str = "Хлеб", price_cents: int = 
         return product.id
 
 
+def sudo(client: TestClient, password: str = ADMIN_PASSWORD) -> None:
+    """Step-up: подтверждает пароль, чтобы админские POST прошли require_sudo."""
+    token = csrf(client, "/admin/confirm")
+    r = client.post(
+        "/admin/confirm",
+        data={"password": password, "csrf_token": token, "next": "/admin/"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303, r.text
+
+
 def login(client: TestClient, email: str, password: str, next_url: str = "/account"):
     token = csrf(client, "/login")
     return client.post(

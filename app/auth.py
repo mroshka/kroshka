@@ -1,6 +1,7 @@
 """Жизненный цикл сессий и вход/выход. Вся логика — в одном месте, роутеры её только вызывают."""
 from __future__ import annotations
 
+import hmac
 import uuid
 from datetime import timedelta
 
@@ -19,7 +20,7 @@ from .security import (
     token_fingerprint,
     verify_password,
 )
-from . import twofa
+from . import admin_shield, twofa
 
 
 # ---------------------------------------------------------------------------
@@ -140,15 +141,24 @@ def create_session(
     *,
     verified: bool = True,
     ttl_minutes: int | None = None,
+    admin: bool = False,
 ) -> UserSession:
     """Создаёт НОВУЮ сессию и всегда выдаёт НОВЫЙ токен (защита от session fixation).
 
     verified=False — «полусессия»: пароль верный, но второй фактор ещё не пройден.
     Живёт несколько минут и не даёт доступа ни к чему, кроме формы 2FA.
+
+    admin=True — сессия администратора: короткий срок (60 минут по умолчанию)
+    и HMAC(User-Agent), чтобы украденная cookie не заработала в другом браузере.
     """
     token = new_token()
     now = utcnow()
-    ttl = timedelta(minutes=ttl_minutes) if ttl_minutes else timedelta(hours=settings.session_abs_hours)
+    if admin:
+        ttl = timedelta(minutes=settings.admin_session_minutes)
+    elif ttl_minutes:
+        ttl = timedelta(minutes=ttl_minutes)
+    else:
+        ttl = timedelta(hours=settings.session_abs_hours)
     sess = UserSession(
         id=uuid.uuid4().hex,
         user_id=user.id,
@@ -158,6 +168,8 @@ def create_session(
         last_seen_at=now,
         expires_at=now + ttl,
         verified=verified,
+        is_admin=admin,
+        ua_hash=admin_shield.ua_fingerprint(request) if admin else "",
     )
     # IP и User-Agent шифруются: AAD — id сессии, он известен до вставки.
     sess.set_ip(client_ip(request))
@@ -181,8 +193,17 @@ def load_session(db: Session, request: Request) -> UserSession | None:
     if sess.revoked_at is not None or sess.expires_at <= now:
         return None
 
-    # Idle-таймаут: сессия без активности дольше N минут умирает.
-    if sess.last_seen_at + timedelta(minutes=settings.session_idle_minutes) <= now:
+    # Админская сессия: сначала проверяем, что это тот же браузер. UA сменился —
+    # значит cookie предъявили из другого места; гасим сессию, а не пускаем.
+    if sess.is_admin and sess.ua_hash:
+        if not hmac.compare_digest(sess.ua_hash, admin_shield.ua_fingerprint(request)):
+            sess.revoked_at = now
+            db.flush()
+            return None
+
+    # Idle-таймаут: у админа он короче, чем у обычного посетителя.
+    idle_minutes = settings.admin_idle_minutes if sess.is_admin else settings.session_idle_minutes
+    if sess.last_seen_at + timedelta(minutes=idle_minutes) <= now:
         sess.revoked_at = now
         db.flush()
         return None
@@ -204,7 +225,11 @@ def promote_session(db: Session, sess: UserSession, response: Response) -> None:
     sess.token_hash = token_fingerprint(token)
     sess.csrf_secret = new_token()
     sess.verified = True
-    sess.expires_at = utcnow() + timedelta(hours=settings.session_abs_hours)
+    # Для админа второй фактор не должен «продлевать» сессию до 12 часов.
+    if sess.is_admin:
+        sess.expires_at = utcnow() + timedelta(minutes=settings.admin_session_minutes)
+    else:
+        sess.expires_at = utcnow() + timedelta(hours=settings.session_abs_hours)
     sess.last_seen_at = utcnow()
     db.flush()
     _set_cookie(response, token)

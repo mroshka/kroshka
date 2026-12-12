@@ -82,6 +82,21 @@ class Settings:
         self.session_abs_hours: int = _int("SESSION_ABS_HOURS", 12)
         self.sudo_minutes: int = _int("SUDO_MINUTES", 10)
 
+        # --- админ-панель (Admin Shield) ---
+        # Сессия администратора живёт меньше обычной и умирает быстрее без
+        # активности: украденная cookie должна успеть сгореть.
+        self.admin_session_minutes: int = _int("ADMIN_SESSION_MINUTES", 60)
+        self.admin_idle_minutes: int = _int("ADMIN_IDLE_MINUTES", 15)
+        # Вход в админку перебирают жёстче: 3 попытки вместо 5 и длинный лок.
+        self.admin_login_max_per_account: int = _int("ADMIN_LOGIN_MAX_PER_ACCOUNT", 3)
+        self.admin_login_max_per_ip: int = _int("ADMIN_LOGIN_MAX_PER_IP", 10)
+        self.admin_lockout_minutes: int = _int("ADMIN_LOCKOUT_MINUTES", 30)
+        # Honeypot: после N обращений к «чужим» админ-путям IP уходит в бан.
+        self.admin_honeypot_strikes: int = _int("ADMIN_HONEYPOT_STRIKES", 5)
+        self.admin_ban_minutes: int = _int("ADMIN_BAN_MINUTES", 30)
+        # Аварийная блокировка панели: env или файл .admin-lock в корне проекта.
+        self.admin_lockdown: bool = _bool("ADMIN_LOCKDOWN", False)
+
         # --- Argon2id (только для ускорения тестов; в prod не переопределять) ---
         self.argon2_time_cost: int = _int("ARGON2_TIME_COST", 3)
         self.argon2_memory_kib: int = _int("ARGON2_MEMORY_KIB", 64 * 1024)

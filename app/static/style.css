@@ -922,3 +922,21 @@ label.has-error select { border-color: var(--berry); background: #fff5f8; }
   .device-table td:last-child::before { content: none; }
   .device-table td:last-child button { width: 100%; }
 }
+
+/* ================= Admin Shield ================= */
+.shield-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  gap: 12px; margin: 14px 0;
+}
+.shield-grid > div {
+  padding: 14px 16px; border-radius: 14px;
+  background: var(--ivory); border: 1px solid var(--line);
+}
+.shield-grid span {
+  display: block; font-family: "Playfair Display", Georgia, serif;
+  font-size: 28px; font-weight: 700; color: var(--berry-dk); line-height: 1.1;
+}
+.shield-grid small { color: var(--ink-soft); font-size: 12.5px; }
+@media (max-width: 760px) {
+  .shield-grid { grid-template-columns: 1fr 1fr; }
+}

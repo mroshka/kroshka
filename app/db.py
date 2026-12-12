@@ -1,14 +1,19 @@
 """Подключение к БД. Только ORM/параметризованные запросы — конкатенации строк нет нигде."""
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Iterator
 from typing import Any
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import settings
+
+log = logging.getLogger("bakery.db")
 
 
 class Base(DeclarativeBase):
@@ -77,6 +82,9 @@ _LIGHT_MIGRATIONS: dict[str, dict[str, str]] = {
     },
     "sessions": {
         "verified": "BOOLEAN DEFAULT 1 NOT NULL",
+        # Админская сессия: короткий TTL и привязка к браузеру.
+        "is_admin": "BOOLEAN DEFAULT 0 NOT NULL",
+        "ua_hash": "VARCHAR(64) DEFAULT '' NOT NULL",
     },
 }
 
@@ -244,9 +252,24 @@ def _migrate_pii() -> None:
 
 
 def init_db() -> None:
+    """Готовит схему к работе. Повторяет попытку, если база временно занята.
+
+    На хостинге новый процесс может стартовать раньше, чем умрёт старый,
+    и поймать `database is locked` на ALTER TABLE. Ждать 15 секунд внутри
+    SQLite недостаточно: лок держит не транзакция, а второй процесс.
+    Три попытки с паузой снимают эту гонку и не превращают рестарт в падение.
+    """
     from . import models  # noqa: F401  (регистрация метаданных)
 
-    Base.metadata.create_all(bind=engine)
-    _apply_light_migrations()
-    _migrate_totp_secrets()
-    _migrate_pii()
+    for attempt in range(1, 4):
+        try:
+            Base.metadata.create_all(bind=engine)
+            _apply_light_migrations()
+            _migrate_totp_secrets()
+            _migrate_pii()
+            return
+        except OperationalError:
+            if attempt == 3:
+                raise
+            log.warning("db busy on startup (attempt %s/3), retrying", attempt)
+            time.sleep(1.5 * attempt)

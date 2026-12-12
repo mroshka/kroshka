@@ -450,7 +450,7 @@ curl -s http://127.0.0.1:8000/api/v1/products | head -c 400
 ## Тесты
 
 ```bash
-.venv/bin/python -m pytest -q      # 139 тестов, ~9 секунд
+.venv/bin/python -m pytest -q      # 152 теста, ~14 секунд
 ```
 
 Покрыто: CSRF (три сценария), RBAC, IDOR, mass assignment, подмена цены,
@@ -458,6 +458,7 @@ curl -s http://127.0.0.1:8000/api/v1/products | head -c 400
 open redirect, утечки в ошибках, SQLi в полях входа, Host injection,
 двухфакторная аутентификация (TOTP, шифрование секрета, одноразовые коды, повтор кода, блокировка после 5 попыток),
 доверенные устройства Крошка Guard (пропуск кода, привязка cookie к пользователю, подделка/просрочка/отзыв, IDOR),
+Admin Shield (короткая админ-сессия, привязка к браузеру, step-up, лок после 3 попыток, honeypot/бан, замок),
 JSON API и соответствие `openapi.json` реальным маршрутам.
 
 ---
@@ -475,6 +476,7 @@ bakery/
 │   ├── auth.py          сессии, вход/выход, аудит, step-up
 │   ├── twofa.py         TOTP, одноразовые резервные коды
 │   ├── guard.py         Крошка Guard: доверенные устройства
+│   ├── admin_shield.py  Admin Shield: сессии админа, honeypot, бан, замок
 │   ├── crypto.py        AES-256-GCM для TOTP-секретов и PII
 │   ├── deps.py          require_user / require_admin / require_sudo / csrf_protect
 │   ├── headers.py       security headers + второй эшелон CSRF
@@ -487,9 +489,11 @@ bakery/
 │   ├── seed.py          админ + демо-меню
 │   ├── demo_data.py     тестовый посетитель + заявки
 │   ├── reset_2fa.py     сброс второго фактора (если телефон и коды потеряны)
+│   ├── admin_lock.py    аварийный замок админ-панели
+│   ├── unblock_ips.py   разбан адресов после honeypot
 │   └── dump_openapi.py  генерация openapi.json / openapi.yaml
 ├── tests/               test_security.py, test_2fa.py, test_2fa_crypto.py, test_guard.py,
-│                        test_booking.py, test_api.py, test_openapi.py
+│                        test_admin_shield.py, test_booking.py, test_api.py, test_openapi.py
 ├── deploy/              nginx.conf, Dockerfile, docker-compose, systemd unit
 ├── openapi.yaml         описание API
 ├── docs/ЗАЩИТА.md       разбор по модулям + 15 сценариев атак
@@ -513,6 +517,34 @@ bakery/
 - цена и сумма заявки считаются только на сервере;
 - ошибки наружу — без stack trace, SQL и версий библиотек;
 - `/docs`, `/redoc` и `/openapi.json` в рантайме отключены: карта API не выдаётся.
+
+### Защита админ-панели (Admin Shield)
+
+Админка — самая ценная страница, поэтому для неё отдельные правила.
+
+| Мера | Как работает |
+|---|---|
+| Короткая сессия | 60 минут вместо 12 часов, простой — 15 минут вместо 30 |
+| Привязка к браузеру | в сессии HMAC(User-Agent); тот же токен из другого браузера гасит сессию |
+| Step-up | цена, статус, роль — любое изменение требует пароль заново (10 минут) |
+| Перебор | 3 попытки вместо 5, лок на 30 минут, отдельные счётчики от обычных users |
+| Honeypot + бан | `/wp-admin`, `/.env`, `/phpmyadmin` и ещё 10 путей: 5 попаданий → 403 на 30 минут |
+| Аварийный замок | `.admin-lock` — все админ-маршруты отвечают 404, витрина работает |
+| Аудит | вход в панель — отдельное событие `login.admin_ok` |
+
+Проверить руками:
+
+```bash
+# сканер получает 404, а с пятого раза — 403
+for i in 1 2 3 4 5; do curl -s -o /dev/null -w "%{http_code} " localhost:8000/wp-admin; done
+
+# снять баны, если под горячую руку попал живой человек
+.venv/bin/python -m scripts.unblock_ips --all
+
+# аварийный замок
+.venv/bin/python -m scripts.admin_lock on
+.venv/bin/python -m scripts.admin_lock off
+```
 
 ### Персональные данные в базе зашифрованы
 
@@ -544,7 +576,7 @@ bakery/
   ```bash
   .venv/bin/python -m scripts.pii_report
   # база: .../bakery.db (200 КБ)
-  # проверено колонок: 13
+  # проверено колонок: 14
   # результат: открытых персональных данных не найдено
   ```
 

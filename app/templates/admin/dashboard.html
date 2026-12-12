@@ -9,6 +9,60 @@
   <div class="stat"><span>{{ stats.products_active }}</span><small>позиций в меню</small></div>
 </div>
 
+<section class="panel shield-panel">
+  <div class="panel-head">
+    <h2>Безопасность панели</h2>
+    {% if security.locked %}
+      <span class="badge st-cancelled">замок включён</span>
+    {% else %}
+      <span class="badge st-ready">защита активна</span>
+    {% endif %}
+  </div>
+
+  <div class="shield-grid">
+    <div><span>{{ security.admin_sessions }}</span><small>активных админ-сессий</small></div>
+    <div><span>{{ security.failed_24h }}</span><small>неудачных попыток за сутки</small></div>
+    <div><span>{{ security.strikes_24h }}</span><small>обращений к honeypot</small></div>
+    <div><span>{{ security.blocked|length }}</span><small>IP в бане</small></div>
+  </div>
+
+  <p class="muted small">
+    Сессия администратора живёт {{ security.session_minutes }} мин и умирает после
+    {{ security.idle_minutes }} мин простоя; она привязана к браузеру. Любое
+    изменение данных требует пароль заново (10 минут).
+  </p>
+  {% if security.last_admin_login %}
+    <p class="muted small">
+      Последний вход в панель: {{ security.last_admin_login.ts.strftime('%d.%m.%Y, %H:%M') }}.
+    </p>
+  {% endif %}
+
+  {% if security.locked %}
+    <div class="notice">
+      Панель закрыта аварийным замком: все админ-страницы отвечают 404.
+      Снять: <code>python -m scripts.admin_lock off</code>.
+    </div>
+  {% endif %}
+
+  {% if security.blocked %}
+    <table class="mt">
+      <thead><tr><th>IP (отпечаток)</th><th>Попаданий</th><th>Причина</th><th>До</th></tr></thead>
+      <tbody>
+        {% for b in security.blocked %}
+        <tr>
+          <td><code>{{ b.ip_hash[:12] }}…</code></td>
+          <td>{{ b.hits }}</td>
+          <td>{{ b.reason }}</td>
+          <td>{{ b.until.strftime('%d.%m.%Y, %H:%M') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted small">Забаненных адресов нет.</p>
+  {% endif %}
+</section>
+
 <h2>Последние заказы</h2>
 <table>
   <thead><tr><th>Номер</th><th>Клиент</th><th>Сумма</th><th>Статус</th><th>Создан</th></tr></thead>
