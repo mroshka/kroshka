@@ -114,11 +114,22 @@ def require_admin(request: Request, db: DbDep, _ctx: ContextDep) -> User:
     if user is None:
         auth.audit_deny(db, request, "admin.access", outcome="deny", detail=f"anon {request.url.path}")
         raise HTTPException(status_code=404)
+
+    # Роль проверяем ПЕРВОЙ, до требования второго фактора. Иначе обычный
+    # покупатель без 2FA получал бы редирект на настройку — это и утечка
+    # («раз просят настроить, значит раздел существует»), и лишний шум
+    # человеку, которому панель не нужна вовсе.
+    if user.role != ROLE_ADMIN:
+        auth.audit_deny(
+            db, request, "admin.access", outcome="deny", actor=user, detail=f"role={user.role} {request.url.path}"
+        )
+        raise HTTPException(status_code=404)
+
     if settings.require_admin_2fa and not user.totp_enabled:
         # Passkey — тоже второй фактор, причём более сильный: он не фишируется.
         # Требование «второй фактор настроен» он закрывает наравне с TOTP.
         if not (passkeys.AVAILABLE and settings.passkey_enabled and passkeys.count_for_user(db, user.id)):
-            # Пароль верный, но второго фактора нет — не пускаем в панель.
+            # Роль верная, но второго фактора нет — не пускаем в панель.
             auth.audit_deny(db, request, "admin.2fa_required", outcome="deny", actor=user)
             if passkeys.AVAILABLE and settings.passkey_enabled:
                 target = "/account/passkeys?required=1"
@@ -128,12 +139,6 @@ def require_admin(request: Request, db: DbDep, _ctx: ContextDep) -> User:
                 status_code=status.HTTP_303_SEE_OTHER,
                 headers={"Location": target},
             )
-
-    if user.role != ROLE_ADMIN:
-        auth.audit_deny(
-            db, request, "admin.access", outcome="deny", actor=user, detail=f"role={user.role} {request.url.path}"
-        )
-        raise HTTPException(status_code=404)
 
     # Сессия, выданная не как админская (старая, до Admin Shield, или обычный
     # вход), не имеет короткого срока и привязки к браузеру. В панель с ней

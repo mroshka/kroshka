@@ -548,7 +548,7 @@ curl -s http://127.0.0.1:8000/api/v1/products | head -c 400
 ## Тесты
 
 ```bash
-.venv/bin/python -m pytest -q      # 193 теста, ~12 секунд
+.venv/bin/python -m pytest -q      # 194 теста, ~12 секунд
 ```
 
 Покрыто: CSRF (три сценария), RBAC, IDOR, mass assignment, подмена цены,

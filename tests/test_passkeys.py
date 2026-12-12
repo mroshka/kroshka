@@ -413,3 +413,21 @@ def test_admin_without_second_factor_sent_to_passkeys(
     page = client.get("/account/passkeys?required=1")
     assert page.status_code == 200
     assert "Второй фактор обязателен" in page.text
+
+
+def test_regular_user_gets_404_not_2fa_redirect(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Требование 2FA не должно выдавать существование админки покупателю.
+
+    Раньше проверка второго фактора шла ДО проверки роли: обычный человек без
+    2FA получал редирект на настройку вместо 404 — то есть узнавал, что раздел
+    есть. Теперь сначала роль, потом второй фактор.
+    """
+    make_user("plain-user@bakery.test")
+    login(client, "plain-user@bakery.test", USER_PASSWORD)
+
+    monkeypatch.setattr(settings, "require_admin_2fa", True)
+    response = client.get("/admin/", follow_redirects=False)
+    assert response.status_code == 404
+    assert "location" not in response.headers

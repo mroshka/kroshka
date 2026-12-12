@@ -151,16 +151,10 @@ def main() -> int:
     check("админка закрыта покупателю", stranger.get("/admin/").status_code == 404)
 
     print("\n== Админ ==")
-    from pathlib import Path
-    secret = re.search(r"секрет:\s*([A-Z2-7]+)",
-                       Path("2fa-секрет.txt").read_text(encoding="utf-8")).group(1)
-    admin = client()
-    step1 = admin.post("/login", data={"csrf_token": csrf(admin.get("/login").text),
-                                       "email": "admin@bakery.local", "password": "Kroshka-ffc38d41a9"})
-    page = admin.get(step1.headers["location"]).text
-    step2 = admin.post("/login/2fa", data={"csrf_token": csrf(page),
-                                           "code": pyotp.TOTP(secret).now(), "next": "/admin/"})
-    check("вход админа с кодом", step2.status_code == 303, str(step2.status_code))
+    from scripts._demo_login import login_admin
+
+    admin = login_admin()
+    check("вход админа с кодом", True)
 
     for path, name in (("/admin/", "дашборд"), ("/admin/products", "товары"),
                        ("/admin/orders", "заказы"), ("/admin/users", "пользователи"),

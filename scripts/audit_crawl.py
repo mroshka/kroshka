@@ -10,17 +10,14 @@ from __future__ import annotations
 
 import re
 import sys
-from pathlib import Path
 
 import httpx
-import pyotp
 
 BASE = "http://127.0.0.1:8000"
 UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 )
-SECRET_FILE = Path(__file__).resolve().parent.parent / "2fa-секрет.txt"
 
 
 def _csrf(html: str) -> str:
@@ -30,24 +27,6 @@ def _csrf(html: str) -> str:
     if not match:
         raise RuntimeError("csrf-токен не найден на странице входа")
     return match.group(1)
-
-
-def admin_client() -> httpx.Client:
-    secret = re.search(r"секрет:\s*([A-Z2-7]+)", SECRET_FILE.read_text(encoding="utf-8")).group(1)
-    client = httpx.Client(base_url=BASE, headers={"User-Agent": UA}, follow_redirects=False, timeout=25)
-    page = client.get("/login").text
-    step1 = client.post(
-        "/login",
-        data={"csrf_token": _csrf(page), "email": "admin@bakery.local", "password": "Kroshka-ffc38d41a9"},
-    )
-    page = client.get(step1.headers["location"]).text
-    step2 = client.post(
-        "/login/2fa",
-        data={"csrf_token": _csrf(page), "code": pyotp.TOTP(secret).now(), "next": "/admin/"},
-    )
-    if step2.status_code != 303:
-        raise RuntimeError(f"вход админа не удался: {step2.status_code} {step2.text[:200]}")
-    return client
 
 
 def links(html: str) -> set[str]:
@@ -95,7 +74,9 @@ def main() -> int:
         else:
             print(f"   {response.status_code} {path}")
 
-    admin = admin_client()
+    from scripts._demo_login import login_admin
+
+    admin = login_admin()
     report = crawl(admin, "/admin/", "админка")
     bad += sum(1 for _, code, _ in report if code >= 500)
     report = crawl(admin, "/account", "кабинет")
