@@ -350,11 +350,12 @@ def twofa_page(request: Request, db: DbDep, _ctx: ContextDep, next: str | None =
         clear_cookie(resp)
         return resp
 
+    default_next = f"{settings.admin_base}/" if user.role == ROLE_ADMIN else "/account"
     return render(
         request,
         "login_2fa.html",
         page="login",
-        next=safe_next_url(next),
+        next=safe_next_url(next, default_next),
         codes_left=backup_codes_left(db, user.id),
         blocked_minutes=twofa_block_minutes_left(db, user.id),
         trust_days=guard.TRUST_DAYS,

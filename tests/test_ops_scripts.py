@@ -58,3 +58,53 @@ def test_security_report_runs() -> None:
     lines, alerts = security_report.build_report(24)
     assert any("Период" in line for line in lines)
     assert isinstance(alerts, list)
+
+
+# ---------------------------------------------------------------------------
+# Код второго фактора из файла с секретом
+# ---------------------------------------------------------------------------
+def test_totp_code_matches_standard() -> None:
+    """Скрипт печатает код, который примет сервер: сверяем с pyotp."""
+    import re
+    import subprocess
+
+    import pyotp
+
+    secret = pyotp.random_base32()
+    out = subprocess.run(
+        [sys.executable, "-m", "scripts.totp_code", "--secret", secret],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    digits = re.sub(r"\D", "", out.stdout.split("(")[0])
+    assert len(digits) == 6
+    assert pyotp.TOTP(secret).verify(digits)
+
+
+def test_totp_code_reads_secret_from_file() -> None:
+    import tempfile
+    from pathlib import Path
+
+    import pyotp
+
+    from scripts.totp_code import read_secret
+
+    secret = pyotp.random_base32()
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "secret.txt"
+        path.write_text(f"аккаунт: test@bakery.local\nсекрет: {secret}\n", encoding="utf-8")
+        assert read_secret(path) == secret
+
+
+def test_totp_code_complains_when_file_is_empty() -> None:
+    import tempfile
+    from pathlib import Path
+
+    from scripts.totp_code import read_secret
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "secret.txt"
+        path.write_text("здесь ничего нет\n", encoding="utf-8")
+        with pytest.raises(SystemExit):
+            read_secret(path)
