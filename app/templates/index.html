@@ -2,7 +2,7 @@
 {% block content %}
 
 <section class="hero">
-  <img class="hero-img" src="/static/img/hero.jpg" alt="" fetchpriority="high" width="1600" height="1066">
+  <img class="hero-img" src="/static/img/hero.jpg" alt="" fetchpriority="high" width="1200" height="799">
   <div class="hero-veil"></div>
   <div class="hero-inner">
     <p class="hero-kicker">Печём с 7 утра · Минск</p>
@@ -33,7 +33,7 @@
           <article class="card">
             <a class="card-media" href="/product/{{ p.slug }}" tabindex="-1" aria-hidden="true">
               {% if img %}
-                <img src="{{ img }}" alt="{{ p.name }}" loading="lazy" width="900" height="900">
+                <img src="{{ img }}" alt="{{ p.name }}" loading="lazy" decoding="async" width="640" height="640">
               {% else %}
                 <span class="card-ph">{{ p.name[:1] }}</span>
               {% endif %}

@@ -15,6 +15,7 @@ from .config import APP_DIR, settings
 from .db import init_db
 from .headers import SecurityHeadersMiddleware
 from .limits import BodyLimitMiddleware
+from .perf import PerfMiddleware
 from .routers import account, admin, api, auth, public
 from .routers import passkeys as passkey_routes
 from .templating import render
@@ -51,6 +52,9 @@ app.add_middleware(AdminShieldMiddleware)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
+# Сжатие текста и кэш статики — самым внешним: тогда сжимаются и ответы
+# щита (404 на чужой адрес), и страницы, и CSS.
+app.add_middleware(PerfMiddleware)
 
 app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
 

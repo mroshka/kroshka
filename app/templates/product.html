@@ -7,7 +7,7 @@
 <article class="product">
   <div class="product-media">
     {% if img %}
-      <img src="{{ img }}" alt="{{ product.name }}" width="900" height="900">
+      <img src="{{ img }}" alt="{{ product.name }}" decoding="async" width="640" height="640">
     {% else %}
       <span class="card-ph big">{{ product.name[:1] }}</span>
     {% endif %}
