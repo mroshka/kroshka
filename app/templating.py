@@ -33,7 +33,19 @@ STATUS_LABELS = {
 
 IMG_DIR = APP_DIR / "static" / "img"
 
-SITE_NAME = "Сдобушка"
+SITE_NAME = "Крошка"
+SITE_TAGLINE = "кофейня-пекарня"
+
+# Контакты в подвале. Держим одним словарём, а не в трёх шаблонах: адрес
+# и телефон меняются в одном месте, ссылка tel: собирается из того же числа.
+CONTACTS = {
+    "address": "ул. Сурганова, 13",
+    "city": "Минск",
+    "phone_display": "+375 25 777-77-77",
+    "phone_href": "+375257777777",
+    "hours_week": "Пн–Пт 8:00–21:00",
+    "hours_weekend": "Сб–Вс 9:00–21:00",
+}
 
 # Разделы витрины. Ключ — slug товара, значение — раздел. Товара нет в словаре
 # (например, его добавили через админку) — попадёт в «Сдобу», это безопасный
@@ -104,6 +116,8 @@ templates.env.globals.update(
     statuses=ORDER_STATUSES,
     admin_base=settings.admin_base,
     site_name=SITE_NAME,
+    site_tagline=SITE_TAGLINE,
+    contacts=CONTACTS,
 )
 
 

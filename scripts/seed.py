@@ -21,7 +21,7 @@ from app.models import Product, User  # noqa: E402
 from app.security import hash_password, normalize_email, password_problems, valid_email  # noqa: E402
 
 DEMO_PRODUCTS = [
-    # Меню кофейни-пекарни «Сдобушка». Цены в копейках, ориентированы на
+    # Меню кофейни-пекарни «Крошка». Цены в копейках, ориентированы на
     # белорусский рынок. Порядок задаёт вид витрины внутри раздела
     # (разделы — в app/templating.py: PRODUCT_SECTIONS).
     #
