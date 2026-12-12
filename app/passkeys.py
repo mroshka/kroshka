@@ -37,7 +37,7 @@ try:  # pragma: no cover - зависит от окружения
         verify_authentication_response,
         verify_registration_response,
     )
-    from webauthn.helpers import base64url_to_bytes, bytes_to_base64url, options_to_json
+    from webauthn.helpers import bytes_to_base64url, options_to_json
     from webauthn.helpers.exceptions import WebAuthnException
     from webauthn.helpers.structs import (
         AuthenticatorSelectionCriteria,
@@ -193,7 +193,7 @@ def finish_registration(
 # ---------------------------------------------------------------------------
 # Вход по ключу (может быть без e-mail: discoverable credentials)
 # ---------------------------------------------------------------------------
-def begin_authentication(db: Session, request: Request) -> tuple[str, bytes]:
+def begin_authentication(request: Request) -> tuple[str, bytes]:
     """Параметры входа. Список ключей НЕ передаём.
 
     `allowCredentials` с ключами конкретного аккаунта позволил бы узнать,

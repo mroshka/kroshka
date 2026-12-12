@@ -227,7 +227,7 @@ async def login_begin(
         return _fail(429, "ratelimit", headers={"Retry-After": str(retry)})
 
     try:
-        options_json, challenge = passkeys.begin_authentication(db, request)
+        options_json, challenge = passkeys.begin_authentication(request)
     except passkeys.PasskeyError:
         return _fail(400, "failed")
 
@@ -275,8 +275,9 @@ async def login_complete(
     user.locked_until = None
     is_admin = user.role == ROLE_ADMIN
 
+    default_next = f"{settings.admin_base}/" if is_admin else "/account"
     response = JSONResponse(
-        {"ok": True, "next": safe_next_url(body.get("next"))}
+        {"ok": True, "next": safe_next_url(body.get("next"), default_next)}
     )
     auth.create_session(db, request, response, user, admin=is_admin)
     passkeys.clear_challenge(response)

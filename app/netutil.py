@@ -79,6 +79,11 @@ def request_origin(request: Request) -> str:
         proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
         if proto in ("http", "https"):
             scheme = proto
+    # В проде TLS почти всегда снимает прокси, и до приложения доходит http.
+    # Без этой поправки origin получился бы `http://…`, а браузер присылает
+    # `https://…` — и каждая церемония passkey падала бы на проверке origin.
+    if settings.is_prod and scheme == "http":
+        scheme = "https"
     raw_host = (request.headers.get("host") or "").strip().lower()
     if not raw_host:
         raw_host = request_host(request)

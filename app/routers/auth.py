@@ -159,6 +159,9 @@ async def login(
     # Для админа — отдельные счётчики и более жёсткие лимиты. Считаем их
     # до проверки пароля: иначе перебор админки шёл бы по общим правилам.
     is_admin_account = user is not None and user.role == ROLE_ADMIN
+    # Админа без явного next ведём сразу в панель, а не в кабинет покупателя.
+    if is_admin_account and not raw.get("next"):
+        next_url = f"{settings.admin_base}/"
     if is_admin_account:
         ip_key = attempt_key("admin_ip", ip)
         acct_key = attempt_key("admin_acct", data.email)
