@@ -22,7 +22,7 @@ from ..auth import (
 )
 from ..config import settings
 from ..models import BackupCode, TrustedDevice
-from .. import crypto, guard, twofa
+from .. import crypto, guard, passkeys, twofa
 from ..deps import DbDep, csrf_protect, require_user
 from ..models import Order, SecurityLog, User, utcnow
 from ..schemas import PasswordChangeForm, ProfileForm, error_message
@@ -73,6 +73,7 @@ def account_page(request: Request, db: DbDep, user: Annotated[User, Depends(requ
         orders=orders,
         codes_left=backup_codes_left(db, user.id) if user.totp_enabled else 0,
         devices=guard.active_devices(db, user.id) if user.totp_enabled else [],
+        passkey_count=passkeys.count_for_user(db, user.id) if passkeys.AVAILABLE else 0,
         security_events=security_events,
         event_labels=SECURITY_EVENT_LABELS,
     )

@@ -108,6 +108,7 @@ def passkeys_page(
         available=passkeys.AVAILABLE,
         max_passkeys=passkeys.MAX_PASSKEYS,
         passkey_only=settings.admin_passkey_only and user.role == ROLE_ADMIN,
+        required=request.query_params.get("required") == "1",
     )
 
 

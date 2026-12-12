@@ -41,6 +41,13 @@
 </section>
 {% else %}
 
+{% if required %}
+<div class="notice">
+  Второй фактор обязателен для входа в панель. Passkey закрывает это требование
+  сам по себе — TOTP-код настраивать не нужно. Добавьте ключ в разделе ниже.
+</div>
+{% endif %}
+
 {% if passkey_only %}
 <div class="notice notice-warn">
   Для этого аккаунта включён режим «только passkey»: пароль и код больше

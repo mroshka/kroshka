@@ -383,3 +383,33 @@ def test_challenge_cookie_is_httponly(client: TestClient) -> None:
     assert response.status_code == 200
     raw = response.headers.get_list("set-cookie")
     assert any(cookie.startswith("pk=") and "HttpOnly" in cookie for cookie in raw)
+
+
+# ---------------------------------------------------------------------------
+# Passkey как второй фактор для админки
+# ---------------------------------------------------------------------------
+def test_admin_with_passkey_opens_panel(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Требование «второй фактор» закрывает ключ, а не только TOTP."""
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    register_key(client, ADMIN_PASSWORD)
+
+    monkeypatch.setattr(settings, "require_admin_2fa", True)
+    response = client.get("/admin/", follow_redirects=False)
+    assert response.status_code == 200, response.text
+
+
+def test_admin_without_second_factor_sent_to_passkeys(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+
+    monkeypatch.setattr(settings, "require_admin_2fa", True)
+    response = client.get("/admin/", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/account/passkeys?required=1"
+
+    page = client.get("/account/passkeys?required=1")
+    assert page.status_code == 200
+    assert "Второй фактор обязателен" in page.text

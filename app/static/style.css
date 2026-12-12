@@ -961,3 +961,35 @@ label.has-error select { border-color: var(--berry); background: #fff5f8; }
   background: linear-gradient(120deg, #fff9e8, #fff2cf);
   border-color: #f0d9a0; color: #7a5300;
 }
+
+/* ================= Способы входа в кабинете ================= */
+.factor {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px 18px;
+  margin-top: 14px;
+  background: var(--ivory);
+}
+.factor-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 8px;
+}
+.factor-head h3 { margin: 0; font-size: 17px; }
+.factor-tag {
+  display: inline-block; margin-left: 6px; padding: 2px 8px;
+  border-radius: 999px; font-size: 10px; font-weight: 800;
+  letter-spacing: .1em; text-transform: uppercase;
+  background: rgba(255, 46, 136, .12);
+  color: var(--berry-dk);
+  vertical-align: middle;
+}
+.muted-tag {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.factor p { margin: 8px 0; }
+.factor .two { margin-top: 12px; }
+@media (max-width: 760px) {
+  .factor { padding: 14px; }
+}

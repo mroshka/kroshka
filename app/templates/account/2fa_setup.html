@@ -13,6 +13,15 @@
 
   {% if error %}<div class="error">{{ error }}</div>{% endif %}
 
+  {% if passkey_enabled %}
+    <div class="notice">
+      Вы настраиваете <strong>резервный</strong> способ входа — TOTP-код.
+      Основной способ, который не фишируется и не подбирается, —
+      <a href="/account/passkeys">passkey</a> (отпечаток, Face ID, аппаратный ключ).
+      Его можно подключить вместо этого шага или вместе с ним.
+    </div>
+  {% endif %}
+
   <p class="muted">
     Второй фактор — код из TOTP-приложения по стандарту RFC 6238. Подойдёт любое:
     Aegis, 1Password, Google Authenticator, FreeOTP, Bitwarden.

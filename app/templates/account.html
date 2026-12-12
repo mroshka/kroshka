@@ -38,14 +38,52 @@
 
 <section class="panel">
   <div class="panel-head">
-    <h2>Крошка Guard</h2>
-    <a class="button small-btn" href="/account/guard">Управление Guard →</a>
+    <h2>Защита входа</h2>
+    <a class="button small-btn" href="/account/guard">Устройства и Guard →</a>
   </div>
+
+  {% if passkey_enabled %}
+  <div class="factor">
+    <div class="factor-head">
+      <h3>Passkey <span class="factor-tag">основной способ</span></h3>
+      {% if passkey_count %}
+        <span class="badge st-ready">ключей: {{ passkey_count }}</span>
+      {% else %}
+        <span class="badge st-new">не подключён</span>
+      {% endif %}
+    </div>
+    <p>
+      Вход по отпечатку пальца, Face ID или аппаратному ключу. Приватный ключ
+      остаётся на устройстве, поэтому его нельзя выманить на копии сайта и нельзя
+      подобрать: сервер проверяет подпись и домен, с которого она пришла.
+      SMS и коды этого не дают — их вводят руками на любой странице.
+    </p>
+    <p class="mt">
+      <a class="button primary" href="/account/passkeys">
+        {% if passkey_count %}Управлять ключами{% else %}Подключить passkey{% endif %} →
+      </a>
+    </p>
+  </div>
+  {% endif %}
+
+  <div class="factor">
+    <div class="factor-head">
+      <h3>TOTP-код <span class="factor-tag muted-tag">резервный способ</span></h3>
+      {% if user.totp_enabled %}
+        <span class="badge st-ready">включён</span>
+      {% else %}
+        <span class="badge st-new">выключен</span>
+      {% endif %}
+    </div>
+    <p class="muted small">
+      Шестизначный код из приложения (RFC 6238). Нужен как запасной вход, если
+      ключ потерян, и как второй фактор там, где passkey не поддерживается.
+      Слабее passkey: код можно выманить фишинговой страницей или перехватить
+      вместе с паролем.
+    </p>
+
   {% if user.totp_enabled %}
     <p>
-      <span class="badge st-ready">включён</span>
-      Способ: <strong>TOTP</strong> (RFC 6238) — при входе нужен шестизначный код
-      из приложения-аутентификатора.
       {% if user.totp_confirmed_at %}
         Подтверждён {{ user.totp_confirmed_at.strftime('%d.%m.%Y') }}.
       {% endif %}
@@ -53,10 +91,6 @@
     <p class="muted small">
       Доверенных устройств: <strong>{{ devices|length }}</strong> — на них код
       не спрашивается. Управление и отзыв — на странице Guard.
-    </p>
-    <p class="muted small">
-      <a href="/account/passkeys">Passkeys →</a> — вход по отпечатку или
-      аппаратному ключу. Не фишируется и не подбирается.
     </p>
 
     <p>
@@ -97,21 +131,13 @@
       </form>
     </div>
   {% else %}
-    <p>
-      <span class="badge st-new">выключена</span>
-      Вход защищён только паролем. Включите второй фактор: после пароля сайт будет
-      спрашивать шестизначный код из приложения-аутентификатора (TOTP, RFC 6238).
-    </p>
     <p class="muted small">
       Секрет выдаётся текстом — фотографировать QR-код не нужно, сканировать нечего.
       Резервные коды (10 штук) появятся автоматически сразу после подтверждения.
     </p>
-    <p class="mt"><a class="button primary" href="/account/2fa/setup">Включить второй фактор</a></p>
-    <p class="muted small">
-      Альтернатива, которая не фишируется: <a href="/account/passkeys">passkey</a> —
-      вход по отпечатку пальца, Face ID или аппаратному ключу.
-    </p>
+    <p class="mt"><a class="button" href="/account/2fa/setup">Включить TOTP-код</a></p>
   {% endif %}
+  </div>
 </section>
 
 <section class="panel">
