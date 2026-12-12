@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from ..auth import (
+    attempt_key,
     audit,
     audit_deny,
     authenticate,
@@ -19,6 +20,7 @@ from ..auth import (
     client_ip,
     consume_backup_code,
     create_session,
+    find_user_by_email,
     flash,
     log_security,
     promote_session,
@@ -28,6 +30,7 @@ from ..auth import (
 from ..config import settings
 from ..deps import ContextDep, DbDep, csrf_protect
 from ..models import User, utcnow
+from ..pii import ip_index
 from .. import crypto, twofa
 from ..schemas import LoginForm, RegisterForm, error_message
 from ..security import (
@@ -76,7 +79,7 @@ async def register(
 
     from ..auth import client_ip
 
-    ip_key = f"reg:{client_ip(request)}"
+    ip_key = attempt_key("reg", client_ip(request))
     retry = throttle_retry_after(db, [(ip_key, settings.register_max_per_ip)], 60)
     if retry:
         audit_deny(db, request, "register.ratelimit", outcome="deny", detail=ip_key)
@@ -97,14 +100,14 @@ async def register(
         record_attempt(db, ip_key)
         return render(request, "register.html", page="register", error=problems[0], form=raw)
 
-    existing = db.scalar(select(User).where(User.email == data.email))
+    existing = find_user_by_email(db, data.email)
     if existing is not None:
         # Не подтверждаем существование аккаунта, но событие пишем в аудит.
         record_attempt(db, ip_key)
         audit(db, request, "register.duplicate", outcome="fail", actor_email=data.email, target=ip_key)
         return render(request, "register.html", page="register", error=REGISTER_DUP_MESSAGE, form=raw)
 
-    user = User(
+    user = User.build(
         email=data.email,
         password_hash=hash_password(data.password),
         display_name=data.display_name,
@@ -150,8 +153,8 @@ async def login(
         return render(request, "login.html", page="login", error=LOGIN_FAIL_MESSAGE, form=raw, next=next_url)
 
     ip = client_ip(request)
-    ip_key = f"ip:{ip}"
-    acct_key = f"acct:{data.email}"
+    ip_key = attempt_key("ip", ip)
+    acct_key = attempt_key("acct", data.email)
     prune_attempts(db)
 
     retry = throttle_retry_after(
@@ -160,14 +163,14 @@ async def login(
         settings.login_window_minutes,
     )
     if retry:
-        audit_deny(db, request, "login.ratelimit", outcome="deny", actor_email=data.email, detail=f"ip={ip}")
+        audit_deny(db, request, "login.ratelimit", outcome="deny", actor_email=data.email, detail=f"ip#{ip_index(ip)[:8]}")
         raise HTTPException(
             status_code=429,
             headers={"Retry-After": str(retry)},
             detail="Слишком много попыток входа. Попробуйте позже.",
         )
 
-    user = db.scalar(select(User).where(User.email == data.email))
+    user = find_user_by_email(db, data.email)
 
     # --- блокировка аккаунта по серии неудач (независимо от IP) ---
     if user is not None and user.locked_until and user.locked_until > utcnow():
@@ -201,7 +204,7 @@ async def login(
                     actor_email=data.email,
                     detail=f"fails={user.failed_logins}",
                 )
-        audit(db, request, "login.fail", outcome="fail", actor_email=data.email, detail=f"ip={ip}")
+        audit(db, request, "login.fail", outcome="fail", actor_email=data.email, detail=f"ip#{ip_index(ip)[:8]}")
         log_security(db, request, user, "login_failed_password")
         return render(request, "login.html", page="login", error=LOGIN_FAIL_MESSAGE, form=raw, next=next_url)
 
@@ -224,12 +227,12 @@ async def login(
         create_session(
             db, request, resp, authed, verified=False, ttl_minutes=settings.totp_pending_minutes
         )
-        audit(db, request, "login.2fa_required", actor=authed, detail=f"ip={ip}")
+        audit(db, request, "login.2fa_required", actor=authed, detail=f"ip#{ip_index(ip)[:8]}")
         return resp
 
     resp = RedirectResponse(next_url, status_code=303)
     create_session(db, request, resp, authed)
-    audit(db, request, "login.ok", actor=authed, detail=f"ip={ip}")
+    audit(db, request, "login.ok", actor=authed, detail=f"ip#{ip_index(ip)[:8]}")
     log_security(db, request, authed, "login_success")
     return resp
 
@@ -328,7 +331,7 @@ async def twofa_submit(
 
     if not ok:
         record_attempt(db, key)
-        audit(db, request, "login.2fa.fail", outcome="fail", actor=user, detail=f"ip={client_ip(request)}")
+        audit(db, request, "login.2fa.fail", outcome="fail", actor=user, detail=f"ip#{ip_index(client_ip(request))[:8]}")
         log_security(db, request, user, "login_failed_2fa")
 
         if attempts_count(db, key, settings.login_window_minutes) >= settings.totp_max_attempts:

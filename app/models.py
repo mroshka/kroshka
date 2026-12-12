@@ -22,7 +22,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from .crypto import decrypt_pii
 from .db import Base
+from .pii import email_index, encrypt_field, normalize_email
 
 
 def utcnow() -> datetime:
@@ -48,6 +50,16 @@ ORDER_TRANSITIONS: dict[str, tuple[str, ...]] = {
 
 
 class User(Base):
+    """Пользователь. E-mail и имя в БД зашифрованы, поиск — по слепому индексу.
+
+    Почему так: e-mail — самый ценный идентификатор (по нему восстанавливают
+    пароль, его перепродают). Утечка дампа не должна давать список адресов,
+    поэтому в колонке `email` лежит шифротекст `p1.…`, а в `email_hash` —
+    HMAC от нормализованного адреса. Индекс детерминированный, значит вход
+    и проверка «такой уже есть» работают как раньше, но сам адрес из базы
+    не читается.
+    """
+
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint("role IN ('user','admin')", name="ck_users_role"),
@@ -55,9 +67,13 @@ class User(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    email: Mapped[str] = mapped_column(String(254), unique=True, nullable=False, index=True)
+    # Шифротекст. 512 символов: base64 от 12 байт nonce + 254 байта адреса + 16 байт тега.
+    email: Mapped[str] = mapped_column(String(512), nullable=False)
+    # HMAC-SHA256(normalize(email)) — уникальный ключ поиска, восстановить адрес нельзя.
+    email_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    display_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    # Шифротекст: имя человека — тоже персональные данные.
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(16), default=ROLE_USER, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     failed_logins: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -76,6 +92,46 @@ class User(Base):
 
     sessions: Mapped[list["UserSession"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     orders: Mapped[list["Order"]] = relationship(back_populates="user")
+
+    # --- создание и чтение PII -------------------------------------------
+    @classmethod
+    def build(
+        cls,
+        *,
+        email: str,
+        password_hash: str,
+        display_name: str,
+        role: str = ROLE_USER,
+        is_active: bool = True,
+    ) -> "User":
+        """Единственный правильный способ создать пользователя.
+
+        Шифрует e-mail и имя и считает индекс. Если создавать `User(...)`
+        напрямую, в БД уедет открытый адрес — поэтому в проекте это место
+        одно, а тест `test_users_have_no_plaintext_email` его сторожит.
+        """
+        normalized = normalize_email(email)
+        index = email_index(normalized)
+        return cls(
+            email=encrypt_field(normalized, index, field="email"),
+            email_hash=index,
+            display_name=encrypt_field(display_name, index, field="display_name"),
+            password_hash=password_hash,
+            role=role,
+            is_active=is_active,
+        )
+
+    @property
+    def email_plain(self) -> str:
+        return decrypt_pii(self.email, self.email_hash, field="email")
+
+    @property
+    def display_name_plain(self) -> str:
+        return decrypt_pii(self.display_name, self.email_hash, field="display_name")
+
+    def set_display_name(self, value: str) -> None:
+        self.display_name = encrypt_field(value, self.email_hash, field="display_name")
+
 
 
 class UserSession(Base):
@@ -96,14 +152,34 @@ class UserSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     sudo_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    ip: Mapped[str] = mapped_column(String(45), default="", nullable=False)
-    user_agent: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    # IP — персональные данные (по нему человека можно локализовать), поэтому
+    # в базе шифротекст. AAD привязан к id сессии: переставить IP из одной
+    # сессии в другую не получится.
+    ip: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    # User-Agent — отпечаток устройства (связка «браузер + ОС + версии»),
+    # поэтому тоже шифруется: сам по себе он человека не называет, но в наборе
+    # с другими полями работает как метка.
+    user_agent: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     flash: Mapped[str | None] = mapped_column(String(300), nullable=True)
     # False = пароль проверен, но второй фактор ещё нет. Такую сессию нельзя использовать
     # для доступа к данным: load_context считает её анонимной.
     verified: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     user: Mapped[User] = relationship(back_populates="sessions")
+
+    @property
+    def ip_plain(self) -> str:
+        return decrypt_pii(self.ip, self.id, field="ip")
+
+    @property
+    def user_agent_plain(self) -> str:
+        return decrypt_pii(self.user_agent, self.id, field="user_agent")
+
+    def set_ip(self, ip: str) -> None:
+        self.ip = encrypt_field(ip or "", self.id, field="ip")
+
+    def set_user_agent(self, ua: str) -> None:
+        self.user_agent = encrypt_field((ua or "")[:255], self.id, field="user_agent")
 
 
 class BackupCode(Base):
@@ -137,9 +213,30 @@ class SecurityLog(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     event_type: Mapped[str] = mapped_column(String(48), nullable=False)
-    ip_address: Mapped[str] = mapped_column(String(45), default="", nullable=False)
-    user_agent: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    ip_address: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    user_agent: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    @property
+    def ip_address_plain(self) -> str:
+        return decrypt_pii(self.ip_address, self._owner, field="ip")
+
+    @property
+    def user_agent_plain(self) -> str:
+        return decrypt_pii(self.user_agent, self._owner, field="user_agent")
+
+    @property
+    def _owner(self) -> str:
+        """AAD для строки журнала: у записи нет публичного номера, поэтому
+        привязываемся к «кто + когда» — этого достаточно, чтобы шифротекст
+        нельзя было переставить в чужую строку."""
+        return f"sl:{self.user_id}:{self.created_at.isoformat()}"
+
+    def set_ip(self, ip: str) -> None:
+        self.ip_address = encrypt_field(ip or "", self._owner, field="ip")
+
+    def set_user_agent(self, ua: str) -> None:
+        self.user_agent = encrypt_field((ua or "")[:255], self._owner, field="user_agent")
 
 
 class Product(Base):
@@ -182,12 +279,21 @@ class Order(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     status: Mapped[str] = mapped_column(String(16), default="new", nullable=False)
     total_cents: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    comment: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    # Свободный текст от клиента: там часто пишут «позвоните на +375…, кв. 12».
+    # Поэтому колонка тоже шифротекст, AAD — публичный номер заказа.
+    comment: Mapped[str] = mapped_column(String(1500), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
     user: Mapped[User] = relationship(back_populates="orders")
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
+
+    @property
+    def comment_plain(self) -> str:
+        return decrypt_pii(self.comment, self.public_id, field="comment")
+
+    def set_comment(self, value: str) -> None:
+        self.comment = encrypt_field(value or "", self.public_id, field="comment")
 
 
 class OrderItem(Base):
@@ -230,12 +336,32 @@ class AuditLog(Base):
     event: Mapped[str] = mapped_column(String(64), nullable=False)
     outcome: Mapped[str] = mapped_column(String(16), default="ok", nullable=False)  # ok|deny|fail
     actor_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    actor_email: Mapped[str | None] = mapped_column(String(254), nullable=True)
-    ip: Mapped[str] = mapped_column(String(45), default="", nullable=False)
-    user_agent: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    # E-mail в журнале тоже шифротекст: журнал живёт годами и копится в бэкапах,
+    # а значит это самое «долгоживущее» место, где мог бы утечь список адресов.
+    actor_email: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    ip: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    user_agent: Mapped[str] = mapped_column(String(512), default="", nullable=False)
     target: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     detail: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     request_id: Mapped[str] = mapped_column(String(36), default="", nullable=False)
+
+    @property
+    def _owner(self) -> str:
+        """AAD: номер запроса + событие. Всё есть в самой строке, поэтому
+        расшифровка возможна, а перенос шифротекста в другую строку — нет."""
+        return f"al:{self.request_id or 'none'}:{self.event}"
+
+    @property
+    def actor_email_plain(self) -> str:
+        return decrypt_pii(self.actor_email, self._owner, field="actor_email")
+
+    @property
+    def ip_plain(self) -> str:
+        return decrypt_pii(self.ip, self._owner, field="ip")
+
+    @property
+    def user_agent_plain(self) -> str:
+        return decrypt_pii(self.user_agent, self._owner, field="user_agent")
 
 
 class LoginAttempt(Base):
@@ -280,20 +406,42 @@ class Reservation(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     public_id: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
-    name: Mapped[str] = mapped_column(String(60), nullable=False)
-    phone: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    # Персональные данные лежат в БД ТОЛЬКО в шифротексте (AES-256-GCM, ключ
+    # в .env). Длина с запасом: base64 от nonce+данных+тег длиннее открытого
+    # текста примерно на 40%. Читать их можно только через *_plain свойства.
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    phone: Mapped[str] = mapped_column(String(120), nullable=False)
+    comment: Mapped[str] = mapped_column(String(900), default="", nullable=False)
+
+    # Не шифруются: по ним идёт сортировка и фильтр «на сегодня», а сами
+    # по себе дата и число гостей человека не идентифицируют.
     date: Mapped[str] = mapped_column(String(10), nullable=False)   # YYYY-MM-DD
     time: Mapped[str] = mapped_column(String(5), nullable=False)    # HH:MM
     guests: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
-    comment: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     status: Mapped[str] = mapped_column(String(16), default="new", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
+    # --- расшифровка для показа -------------------------------------------
+    # AAD привязан к public_id: шифротекст нельзя перенести в другую строку.
+
+    @property
+    def name_plain(self) -> str:
+        return decrypt_pii(self.name, self.public_id) or "—"
+
+    @property
+    def phone_plain(self) -> str:
+        return decrypt_pii(self.phone, self.public_id)
+
+    @property
+    def comment_plain(self) -> str:
+        return decrypt_pii(self.comment, self.public_id)
+
     @property
     def phone_display(self) -> str:
         """+375257777777 -> +375 25 777-77-77 (только для показа)."""
-        digits = self.phone
+        digits = self.phone_plain
         if len(digits) == 13 and digits.startswith("+375"):
             return f"+375 {digits[4:6]} {digits[6:9]}-{digits[9:11]}-{digits[11:13]}"
         return digits

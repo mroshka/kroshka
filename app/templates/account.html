@@ -119,8 +119,8 @@
             {{ event_labels.get(e.event_type, e.event_type) }}
           {% endif %}
         </td>
-        <td><code>{{ e.ip_address or '—' }}</code></td>
-        <td class="muted small">{{ (e.user_agent or '—')|truncate(48, true, '…') }}</td>
+        <td><code>{{ e.ip_address_plain or '—' }}</code></td>
+        <td class="muted small">{{ (e.user_agent_plain or '—')|truncate(48, true, '…') }}</td>
       </tr>
       {% endfor %}
     </tbody>

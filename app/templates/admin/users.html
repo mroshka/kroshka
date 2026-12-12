@@ -8,8 +8,8 @@
   {% for u in users %}
     <tr>
       <td>{{ u.id }}</td>
-      <td>{{ u.email }}</td>
-      <td>{{ u.display_name }}</td>
+      <td>{{ u.email_plain }}</td>
+      <td>{{ u.display_name_plain }}</td>
       <td><span class="badge">{{ u.role }}</span></td>
       <td>{{ 'да' if u.is_active else 'нет' }}</td>
       <td class="small">{{ u.created_at.strftime('%d.%m.%Y') }}</td>

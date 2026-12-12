@@ -19,9 +19,9 @@
   <dl class="booking-summary">
     <div><dt>Когда</dt><dd>{{ reservation.when_label }}</dd></div>
     <div><dt>Гостей</dt><dd>{{ reservation.guests }}</dd></div>
-    <div><dt>Имя</dt><dd>{{ reservation.name }}</dd></div>
-    {% if reservation.comment %}
-      <div><dt>Пожелания</dt><dd>{{ reservation.comment }}</dd></div>
+    <div><dt>Имя</dt><dd>{{ reservation.name_plain }}</dd></div>
+    {% if reservation.comment_plain %}
+      <div><dt>Пожелания</dt><dd>{{ reservation.comment_plain }}</dd></div>
     {% endif %}
     <div><dt>Адрес</dt><dd>{{ contacts.address }}, {{ contacts.city }}</dd></div>
   </dl>

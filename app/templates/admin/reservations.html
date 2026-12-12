@@ -25,10 +25,10 @@
       <td class="nowrap">{{ r.when_label }}</td>
       <td>{{ r.guests }}</td>
       <td>
-        {{ r.name }}
-        {% if r.comment %}<br><span class="small muted">{{ r.comment }}</span>{% endif %}
+        {{ r.name_plain }}
+        {% if r.comment_plain %}<br><span class="small muted">{{ r.comment_plain }}</span>{% endif %}
       </td>
-      <td class="nowrap"><a href="tel:{{ r.phone }}">{{ r.phone_display }}</a></td>
+      <td class="nowrap"><a href="tel:{{ r.phone_plain }}">{{ r.phone_display }}</a></td>
       <td><span class="badge st-{{ r.status }}">{{ reservation_labels[r.status] }}</span></td>
       <td class="actions">
         {% for next_status in reservation_statuses %}

@@ -418,7 +418,7 @@ async def confirm_password(request: Request, db: DbDep, admin: AdminDep, _csrf: 
     password = form.get("password") if isinstance(form.get("password"), str) else ""
     next_url = safe_next_url(form.get("next") if isinstance(form.get("next"), str) else None, request.app.state.admin_base)
 
-    if authenticate(db, admin.email, password) is None:
+    if authenticate(db, admin.email_plain, password) is None:
         audit(db, request, "admin.sudo", outcome="fail", actor=admin, detail="bad password")
         return render(request, "admin/confirm.html", page="admin", admin=admin, next=next_url, error="Пароль неверен")
 

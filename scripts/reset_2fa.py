@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import delete, select  # noqa: E402
 
+from app.auth import find_user_by_email  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
 from app.models import (  # noqa: E402
     AuditLog,
@@ -46,7 +47,7 @@ def main() -> int:
     email = normalize_email(args.email)
 
     with SessionLocal() as db:
-        user = db.scalar(select(User).where(User.email == email))
+        user = find_user_by_email(db, email)
         if user is None:
             print(f"пользователь {email} не найден", file=sys.stderr)
             return 2

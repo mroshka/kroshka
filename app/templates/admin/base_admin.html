@@ -9,7 +9,7 @@
     <a href="{{ admin_base }}/reservations">Брони</a>
     <a href="{{ admin_base }}/users">Пользователи</a>
     <a href="{{ admin_base }}/audit">Журнал</a>
-    <p class="muted small">Вы вошли как<br><strong>{{ admin.email }}</strong></p>
+    <p class="muted small">Вы вошли как<br><strong>{{ admin.email_plain }}</strong></p>
   </aside>
   <section class="admin-body">
     {% block admin_content %}{% endblock %}

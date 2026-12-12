@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 
 from sqlalchemy import select  # noqa: E402
 
+from app.auth import find_user_by_email  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
 from app.models import Order, OrderItem, Product, User  # noqa: E402
 from app.security import hash_password, normalize_email  # noqa: E402
@@ -68,9 +69,9 @@ def main() -> int:
     password = demo_password()
 
     with SessionLocal() as db:
-        user = db.scalar(select(User).where(User.email == email))
+        user = find_user_by_email(db, email)
         if user is None:
-            user = User(
+            user = User.build(
                 email=email,
                 password_hash=hash_password(password),
                 display_name="Тестовый посетитель",
@@ -97,9 +98,11 @@ def main() -> int:
             if total == 0:
                 continue
 
-            # Заявку с таким же комментарием уже создавали — не дублируем.
+            # Заявку с таким же набором позиций уже создавали — не дублируем.
+            # Искать по комментарию больше нельзя: он зашифрован (у каждого
+            # шифрования свой nonce), поэтому признак — сумма заказа.
             exists = db.scalar(
-                select(Order).where(Order.user_id == user.id, Order.comment == comment)
+                select(Order).where(Order.user_id == user.id, Order.total_cents == total)
             )
             if exists is not None:
                 continue
@@ -109,8 +112,8 @@ def main() -> int:
                 user_id=user.id,
                 status=status,
                 total_cents=total,
-                comment=comment,
             )
+            order.set_comment(comment)
             db.add(order)
             db.flush()
 

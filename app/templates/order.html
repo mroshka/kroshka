@@ -20,7 +20,7 @@
   <tfoot><tr><td colspan="3">Итого</td><td>{{ money(order.total_cents) }} Br</td></tr></tfoot>
 </table>
 
-{% if order.comment %}<p><strong>Комментарий:</strong> {{ order.comment }}</p>{% endif %}
+{% if order.comment_plain %}<p><strong>Комментарий:</strong> {{ order.comment_plain }}</p>{% endif %}
 
 {% if order.status == 'new' %}
 <form method="post" action="/account/orders/{{ order.public_id }}/cancel">

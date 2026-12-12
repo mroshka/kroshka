@@ -5,6 +5,7 @@ import re
 
 from sqlalchemy import select
 
+from app.auth import find_user_by_email
 from app.config import settings
 from app.models import AuditLog, Order, User
 
@@ -158,7 +159,7 @@ def test_register_cannot_escalate_role(client):
     from app.db import SessionLocal
 
     with SessionLocal() as session:
-        user = session.scalar(select(User).where(User.email == "sneaky@bakery.test"))
+        user = find_user_by_email(session, "sneaky@bakery.test")
         assert user is not None
         assert user.role == "user"
 
@@ -180,7 +181,7 @@ def test_weak_password_rejected(client):
     from app.db import SessionLocal
 
     with SessionLocal() as session:
-        assert session.scalar(select(User).where(User.email == "weak@bakery.test")) is None
+        assert find_user_by_email(session, "weak@bakery.test") is None
 
 
 def test_login_error_is_identical_for_unknown_user_and_wrong_password(client):
@@ -207,7 +208,7 @@ def test_sql_injection_in_login_is_not_fatal(client):
     from app.db import SessionLocal
 
     with SessionLocal() as session:
-        assert session.scalar(select(User).where(User.email == "real2@bakery.test")) is not None
+        assert find_user_by_email(session, "real2@bakery.test") is not None
 
 
 # ---------------------------------------------------------------------------
@@ -511,7 +512,7 @@ def test_bruteforce_leads_to_lockout(client):
     from app.db import SessionLocal
 
     with SessionLocal() as session:
-        user = session.scalar(select(User).where(User.email == "brute@bakery.test"))
+        user = find_user_by_email(session, "brute@bakery.test")
         assert user.locked_until is not None or user.failed_logins >= 3
 
 
@@ -602,10 +603,10 @@ def test_profile_update_cannot_change_role(client):
     from app.db import SessionLocal
 
     with SessionLocal() as session:
-        user = session.scalar(select(User).where(User.email == "mass@bakery.test"))
+        user = find_user_by_email(session, "mass@bakery.test")
         assert user is not None
         assert user.role == "user"
-        assert user.display_name == "Новое имя"
+        assert user.display_name_plain == "Новое имя"
 
 
 def test_unsupported_methods_rejected(client):
@@ -630,10 +631,131 @@ def test_oversized_comment_is_truncated_not_crashing(client):
     with SessionLocal() as session:
         order = session.scalar(select(Order))
         assert order is not None
-        assert len(order.comment) <= 500
+        # В базе шифротекст (длиннее открытого текста), проверяем сам текст.
+        assert order.comment.startswith("p1.")
+        assert len(order.comment_plain) <= 500
 
 
 def test_admin_path_guessing_does_not_leak(client):
     """Перебор типовых админ-путей не должен давать 200 анониму."""
     for path in ("/admin", "/admin/", "/administrator", "/wp-admin", "/admin/login", "/api/admin"):
         assert client.get(path).status_code in (404, 405), path
+
+
+# ---------------------------------------------------------------------------
+# 8. Персональные данные в БД: только шифротекст
+# ---------------------------------------------------------------------------
+def _raw_db() -> bytes:
+    """Сырые байты файла БД — так проверяем, что видит человек с дампом."""
+    from app.db import engine
+
+    with open(engine.url.database, "rb") as fh:
+        return fh.read()
+
+
+def test_no_plaintext_email_in_database(client):
+    """E-mail не должен встречаться в файле БД ни в каком виде.
+
+    Это главный тест на «утечки нет»: даже с полным дампом базы список
+    адресов не восстановить. Проверяем байты файла, а не ORM.
+    """
+    make_user("secret.person@bakery.test")
+    raw = _raw_db()
+
+    assert b"secret.person@bakery.test" not in raw
+    assert b"secret.person" not in raw
+    assert b"@bakery.test" not in raw
+
+
+def test_no_plaintext_display_name_in_database(client):
+    make_user("named@bakery.test")
+    raw = _raw_db()
+
+    assert "Тест".encode("utf-8") not in raw  # display_name тестового пользователя
+
+
+def test_email_lookup_works_through_blind_index(client):
+    """Индекс детерминированный: вход работает в любом регистре и с пробелами."""
+    make_user("Mixed.Case@Bakery.Test")
+    r = login(client, "  mixed.case@bakery.TEST ", USER_PASSWORD)
+    assert r.status_code == 303
+    assert r.headers["location"] == "/account"
+
+
+def test_users_email_column_is_ciphertext(db):
+    from app.pii import email_index
+
+    make_user("cipher@bakery.test")
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        user = find_user_by_email(session, "cipher@bakery.test")
+        assert user is not None
+        assert user.email.startswith("p1.")
+        assert user.display_name.startswith("p1.")
+        # индекс — HMAC: 64 hex, восстановить адрес нельзя
+        assert user.email_hash == email_index("cipher@bakery.test")
+        assert len(user.email_hash) == 64
+        assert user.email_plain == "cipher@bakery.test"
+        assert user.display_name_plain == "Тест"
+
+
+def test_ciphertext_cannot_be_moved_between_fields(db):
+    """AAD включает имя колонки: шифротекст e-mail не подойдёт как имя."""
+    from app.crypto import decrypt_pii
+
+    make_user("swap@bakery.test")
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        user = find_user_by_email(session, "swap@bakery.test")
+        assert decrypt_pii(user.email, user.email_hash, field="display_name") == ""
+
+
+def test_audit_log_stores_no_plaintext_email_or_ip(client):
+    """Журнал живёт годами и копится в бэкапах — адресов там быть не должно."""
+    make_user("audited@bakery.test")
+    login(client, "audited@bakery.test", USER_PASSWORD)
+    raw = _raw_db()
+
+    assert b"audited@bakery.test" not in raw
+    assert b"127.0.0.1" not in raw  # IP тестового клиента
+    # User-Agent шифруется тоже: это отпечаток устройства, а не «мусор».
+    assert b"testclient" not in raw
+
+
+def test_login_attempt_keys_contain_no_email(client):
+    """Счётчик попыток не должен превращаться в список атакованных адресов."""
+    from app.db import SessionLocal
+    from app.models import LoginAttempt
+
+    make_user("brute2@bakery.test")
+    login(client, "brute2@bakery.test", "wrong-password")
+    with SessionLocal() as session:
+        keys = [row.key for row in session.scalars(select(LoginAttempt)).all()]
+
+    assert keys, "счётчик попыток не заполнился"
+    for key in keys:
+        assert "@" not in key
+        assert "127.0.0.1" not in key
+
+
+def test_order_comment_is_encrypted(client):
+    product_id = make_product(slug="komment", name="Коммент", price_cents=100)
+    make_user("commenter@bakery.test")
+    login(client, "commenter@bakery.test", USER_PASSWORD)
+    token = CSRF_RE.search(client.get("/").text).group(1)
+    client.post(
+        "/orders",
+        data={f"qty_{product_id}": "1", "comment": "звонить на +375291112233", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert b"+375291112233" not in _raw_db()
+
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        order = session.scalar(select(Order))
+        assert order is not None
+        assert order.comment.startswith("p1.")
+        assert order.comment_plain == "звонить на +375291112233"

@@ -17,8 +17,8 @@
       <td>{{ r.ts.strftime('%d.%m %H:%M:%S') }}</td>
       <td>{{ r.event }}</td>
       <td>{{ r.outcome }}</td>
-      <td>{{ r.actor_email or (r.actor_user_id or '—') }}</td>
-      <td>{{ r.ip }}</td>
+      <td>{{ r.actor_email_plain or (r.actor_user_id or '—') }}</td>
+      <td>{{ r.ip_plain }}</td>
       <td>{{ r.target }}</td>
       <td class="muted">{{ r.detail }}</td>
     </tr>

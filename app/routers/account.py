@@ -92,7 +92,8 @@ async def update_profile(
         return RedirectResponse("/account", status_code=303)
 
     # Обновляем ТОЛЬКО разрешённое поле. role/email/is_active отсюда недостижимы.
-    user.display_name = data.display_name
+    # Через set_display_name: колонка в БД шифруется, присваивать её напрямую нельзя.
+    user.set_display_name(data.display_name)
     audit(db, request, "profile.update", actor=user, target=f"user:{user.id}")
     flash(request, "Профиль обновлён")
     return RedirectResponse("/account", status_code=303)
@@ -115,7 +116,7 @@ async def change_password(
         flash(request, error_message(exc))
         return RedirectResponse("/account", status_code=303)
 
-    if authenticate(db, user.email, data.current_password) is None:
+    if authenticate(db, user.email_plain, data.current_password) is None:
         audit(db, request, "password.change", outcome="deny", actor=user, detail="bad current password")
         flash(request, "Текущий пароль указан неверно")
         return RedirectResponse("/account", status_code=303)
@@ -124,7 +125,7 @@ async def change_password(
         flash(request, "Новые пароли не совпадают")
         return RedirectResponse("/account", status_code=303)
 
-    problems = password_problems(data.new_password, user.email)
+    problems = password_problems(data.new_password, user.email_plain)
     if problems:
         flash(request, problems[0])
         return RedirectResponse("/account", status_code=303)
@@ -245,7 +246,7 @@ async def twofa_start(
     form = await request.form()
     password = form.get("password") if isinstance(form.get("password"), str) else ""
 
-    if authenticate(db, user.email, password) is None:
+    if authenticate(db, user.email_plain, password) is None:
         audit(db, request, "2fa.start", outcome="deny", actor=user, detail="bad password")
         flash(request, "Пароль неверен")
         return RedirectResponse("/account/2fa/setup", status_code=303)
@@ -354,7 +355,7 @@ async def twofa_regenerate_backup(
         flash(request, "Двухфакторная аутентификация не включена")
         return RedirectResponse("/account", status_code=303)
 
-    if authenticate(db, user.email, password) is None:
+    if authenticate(db, user.email_plain, password) is None:
         audit(db, request, "2fa.backup_regenerate", outcome="deny", actor=user, detail="bad password")
         flash(request, "Пароль неверен")
         return RedirectResponse("/account", status_code=303)
@@ -388,7 +389,7 @@ async def twofa_disable(
     code = form.get("code") if isinstance(form.get("code"), str) else ""
 
     # Отключение второго фактора — ослабление защиты: требуем И пароль, И текущий код.
-    if authenticate(db, user.email, password) is None:
+    if authenticate(db, user.email_plain, password) is None:
         audit(db, request, "2fa.disable", outcome="deny", actor=user, detail="bad password")
         flash(request, "Пароль неверен")
         return RedirectResponse("/account", status_code=303)

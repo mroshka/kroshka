@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import select  # noqa: E402
 
+from app.auth import find_user_by_email  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
 from app.models import Product, User  # noqa: E402
 from app.security import hash_password, normalize_email, password_problems, valid_email  # noqa: E402
@@ -71,9 +72,9 @@ def main() -> int:
         return 2
 
     with SessionLocal() as db:
-        user = db.scalar(select(User).where(User.email == email))
+        user = find_user_by_email(db, email)
         if user is None:
-            user = User(
+            user = User.build(
                 email=email,
                 password_hash=hash_password(password),
                 display_name="Администратор",

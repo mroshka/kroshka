@@ -99,6 +99,13 @@ class Settings:
         # --- шифрование секретов at rest (AES-256-GCM) ---
         # Ключ живёт только в .env и никогда не попадает в БД и в репозиторий.
         self.totp_encryption_key: bytes = self._load_totp_key()
+        # Ключ для персональных данных (имя, телефон, комментарий в брони).
+        # Отдельный от TOTP: компрометация одного ключа не вскрывает второй.
+        self.pii_encryption_key: bytes = self._load_pii_key()
+        # Ключ слепого индекса: по нему считаются HMAC-«отпечатки» e-mail и IP,
+        # чтобы искать строки, не храня открытый текст. Выводится из ключа PII
+        # через HKDF — отдельный ключ на отдельную задачу.
+        self.pii_index_key: bytes = self._derive_index_key()
 
         # --- Argon2id для резервных кодов ---
         # Отдельные, более лёгкие параметры, чем у паролей: при входе нужно
@@ -168,6 +175,54 @@ class Settings:
             salt=b"bakery-totp-encryption",
             info=b"totp-secret-v1",
         ).derive(self.secret_key.encode("utf-8"))
+
+    def _load_pii_key(self) -> bytes:
+        """Ключ AES-256-GCM для персональных данных (имя, телефон, комментарий).
+
+        Зачем отдельный ключ: TOTP-секрет и телефон гостя — разные категории.
+        Ротация одного не должна ломать другое, а утечка одного не открывает второе.
+        В продакшене обязателен (fail-closed), иначе PII легли бы открытым текстом.
+        """
+        raw = os.getenv("PII_ENCRYPTION_KEY", "").strip()
+        if raw:
+            key = _decode_key(raw)
+            if key is None:
+                raise RuntimeError(
+                    "PII_ENCRYPTION_KEY must decode to exactly 32 bytes (base64 or hex)"
+                )
+            return key
+
+        if self.is_prod:
+            raise RuntimeError(
+                "PII_ENCRYPTION_KEY is required in production: "
+                "python -c \"import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())\""
+            )
+
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+        return HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=b"bakery-pii-encryption",
+            info=b"pii-field-v1",
+        ).derive(self.secret_key.encode("utf-8"))
+
+    def _derive_index_key(self) -> bytes:
+        """Ключ слепого индекса из ключа PII (HKDF, отдельная соль и info).
+
+        Отдельный `PII_INDEX_KEY` в окружении не нужен: HKDF даёт криптографически
+        независимый ключ, а значит одна утечка не открывает вторую задачу.
+        """
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+        return HKDF(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=b"bakery-pii-index",
+            info=b"pii-blind-index-v1",
+        ).derive(self.pii_encryption_key)
 
 
 

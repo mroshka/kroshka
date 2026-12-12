@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .models import AuditLog, BackupCode, LoginAttempt, SecurityLog, User, UserSession, utcnow
+from .pii import email_index, encrypt_field, ip_index
 from .security import (
     attempts_count,
     csrf_token_for,
@@ -35,17 +36,27 @@ def _write_audit(
     target: str,
     detail: str,
 ) -> None:
+    # request_id участвует в AAD шифротекста, поэтому он обязан быть непустым
+    # даже если middleware почему-то не сработал.
+    request_id = getattr(request.state, "request_id", "") or uuid.uuid4().hex
+    owner = f"al:{request_id}:{event}"
+    email = (actor.email_plain if actor else actor_email) or ""
+    ip = client_ip(request)
+
     db.add(
         AuditLog(
             event=event,
             outcome=outcome,
             actor_user_id=actor.id if actor else None,
-            actor_email=(actor.email if actor else actor_email) or None,
-            ip=client_ip(request),
-            user_agent=(request.headers.get("user-agent") or "")[:255],
+            # Журнал — самое долгоживущее место с адресами: только шифротекст.
+            actor_email=encrypt_field(email, owner, field="actor_email") if email else None,
+            ip=encrypt_field(ip, owner, field="ip"),
+            user_agent=encrypt_field(
+                (request.headers.get("user-agent") or "")[:255], owner, field="user_agent"
+            ),
             target=target[:120],
             detail=detail[:500],
-            request_id=getattr(request.state, "request_id", ""),
+            request_id=request_id,
         )
     )
     db.flush()
@@ -146,10 +157,11 @@ def create_session(
         created_at=now,
         last_seen_at=now,
         expires_at=now + ttl,
-        ip=client_ip(request),
-        user_agent=(request.headers.get("user-agent") or "")[:255],
         verified=verified,
     )
+    # IP и User-Agent шифруются: AAD — id сессии, он известен до вставки.
+    sess.set_ip(client_ip(request))
+    sess.set_user_agent(request.headers.get("user-agent") or "")
     db.add(sess)
     db.flush()
     _set_cookie(response, token)
@@ -302,14 +314,16 @@ def log_security(db: Session, request: Request, user: User | None, event_type: s
     """
     if user is None:
         return
-    db.add(
-        SecurityLog(
-            user_id=user.id,
-            event_type=event_type[:48],
-            ip_address=client_ip(request)[:45],
-            user_agent=(request.headers.get("user-agent") or "")[:255],
-        )
+    # created_at задаём явно: он входит в AAD шифротекста IP, а значение
+    # по умолчанию появляется только на INSERT.
+    log = SecurityLog(
+        user_id=user.id,
+        event_type=event_type[:48],
+        created_at=utcnow(),
     )
+    log.set_ip(client_ip(request))
+    log.set_user_agent(request.headers.get("user-agent") or "")
+    db.add(log)
 
 
 def flash(request: Request, message: str) -> None:
@@ -333,7 +347,7 @@ def pop_flash(request: Request) -> str | None:
 # ---------------------------------------------------------------------------
 def authenticate(db: Session, email: str, password: str) -> User | None:
     """Проверка пары email/пароль. Время ответа одинаково для «нет юзера» и «неверный пароль»."""
-    user = db.scalar(select(User).where(User.email == email))
+    user = find_user_by_email(db, email)
     if user is None:
         from .security import dummy_verify
 
@@ -346,3 +360,26 @@ def authenticate(db: Session, email: str, password: str) -> User | None:
         user.password_hash = hash_password(password)
         db.flush()
     return user
+
+
+def find_user_by_email(db: Session, email: str) -> User | None:
+    """Поиск пользователя по e-mail.
+
+    В базе открытого адреса нет — только шифротекст, поэтому ищем по слепому
+    индексу (`users.email_hash`). Он детерминированный, так что вход работает
+    как обычный `WHERE email = ?`, но дамп базы адресов не выдаёт.
+    """
+    if not (email or "").strip():
+        return None
+    return db.scalar(select(User).where(User.email_hash == email_index(email)))
+
+
+def attempt_key(kind: str, value: str) -> str:
+    """Ключ счётчика попыток без открытых PII.
+
+    Раньше в `login_attempts.key` лежало `acct:ivan@mail.ru` — то есть список
+    адресов, которые пытались подобрать. Теперь там HMAC: счётчик работает
+    так же, а адрес из ключа не читается.
+    """
+    digest = ip_index(value) if kind == "ip" else email_index(value)
+    return f"{kind}:{digest[:32]}"

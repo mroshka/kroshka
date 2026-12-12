@@ -20,7 +20,7 @@
   {% for o in orders %}
     <tr>
       <td><a href="{{ admin_base }}/orders/{{ o.id }}">{{ o.public_id }}</a></td>
-      <td>{{ o.user.email if o.user else '—' }}</td>
+      <td>{{ o.user.email_plain if o.user else '—' }}</td>
       <td class="small">
         {% for i in o.items %}{{ i.product_name }} × {{ i.qty }}{% if not loop.last %}, {% endif %}{% endfor %}
       </td>

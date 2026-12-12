@@ -12,6 +12,7 @@ from sqlalchemy import select
 from ..auth import audit, flash
 from ..deps import ContextDep, DbDep, csrf_protect, require_user
 from ..models import Order, OrderItem, Product, Reservation, User
+from ..crypto import encrypt_pii
 from ..security import clean_text
 import secrets
 from ..templating import render
@@ -106,8 +107,10 @@ async def create_order(
         user_id=user.id,
         status="new",
         total_cents=total,
-        comment=comment,
     )
+    # Комментарий клиента — свободный текст, часто с телефоном и адресом:
+    # в БД только шифротекст, AAD — публичный номер заказа.
+    order.set_comment(comment)
     db.add(order)
     db.flush()
 
@@ -260,14 +263,17 @@ async def booking_create(request: Request, db: DbDep, _ctx: ContextDep, _csrf: A
             last_day=(date.today() + timedelta(days=BOOKING_HORIZON_DAYS)).isoformat(),
         )
 
+    # Сначала номер брони, потом шифрование: он же служит AAD, поэтому
+    # шифротекст нельзя будет перенести в другую строку таблицы.
+    public_id = "ST-" + secrets.token_hex(3).upper()
     reservation = Reservation(
-        public_id="ST-" + secrets.token_hex(3).upper(),
-        name=str(data["name"]),
-        phone=str(data["phone"]),
+        public_id=public_id,
+        name=encrypt_pii(str(data["name"]), public_id),
+        phone=encrypt_pii(str(data["phone"]), public_id),
+        comment=encrypt_pii(str(data["comment"]), public_id),
         date=str(data["date"]),
         time=str(data["time"]),
         guests=int(data["guests"]),  # type: ignore[arg-type]
-        comment=str(data["comment"]),
         status="new",
     )
     db.add(reservation)

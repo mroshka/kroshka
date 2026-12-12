@@ -150,16 +150,14 @@ _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 def normalize_email(raw: str | None) -> str:
-    """Приводит e-mail к каноническому виду.
+    """Приводит e-mail к каноническому виду (реализация — в app/pii.py).
 
-    Без нормализации 'Ivan@Mail.ru ' и 'ivan@mail.ru' — два разных аккаунта,
-    и появляется возможность обойти лимиты/дублировать учётки.
+    Живёт там, потому что от этой же нормализации считается слепой индекс
+    e-mail: две разные нормализации = «пользователь есть, но вход не находит».
     """
-    if not raw:
-        return ""
-    value = unicodedata.normalize("NFKC", raw).strip().lower()
-    value = value.replace("\u200b", "").replace("\ufeff", "")
-    return value
+    from .pii import normalize_email as _normalize
+
+    return _normalize(raw)
 
 
 def valid_email(email: str) -> bool:

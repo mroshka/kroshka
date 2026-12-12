@@ -68,8 +68,8 @@ def load_context(request: Request, db: DbDep) -> None:
             request.state.user = user
             request.state.view_user = SimpleNamespace(
                 id=user.id,
-                email=user.email,
-                display_name=user.display_name,
+                email=user.email_plain,
+                display_name=user.display_name_plain,
                 role=user.role,
                 is_active=user.is_active,
                 # Для панели второго фактора в кабинете. Простые значения,

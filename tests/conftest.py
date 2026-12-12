@@ -86,7 +86,8 @@ def csrf(client: TestClient, path: str = "/login") -> str:
 
 def make_user(email: str, password: str = USER_PASSWORD, role: str = "user") -> int:
     with SessionLocal() as session:
-        user = User(
+        # Через User.build: он шифрует e-mail и имя и считает слепой индекс.
+        user = User.build(
             email=email,
             password_hash=hash_password(password),
             display_name="Тест",

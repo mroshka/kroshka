@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app import crypto, twofa
-from app.auth import twofa_block_minutes_left
+from app.auth import find_user_by_email, twofa_block_minutes_left
 from app.config import settings
 from app.db import SessionLocal
 from app.main import app
@@ -39,7 +39,7 @@ EMAIL = "totp@bakery.test"
 # ---------------------------------------------------------------------------
 def _user(email: str = EMAIL) -> User:
     with SessionLocal() as session:
-        user = session.scalar(select(User).where(User.email == email))
+        user = find_user_by_email(session, email)
         assert user is not None, f"нет пользователя {email}"
         session.expunge(user)
         return user
@@ -91,7 +91,7 @@ def _pending_token(client) -> str:
 
 def _events(email: str = EMAIL) -> list[str]:
     with SessionLocal() as session:
-        user = session.scalar(select(User).where(User.email == email))
+        user = find_user_by_email(session, email)
         rows = session.scalars(
             select(SecurityLog).where(SecurityLog.user_id == user.id).order_by(SecurityLog.id)
         ).all()
@@ -454,7 +454,7 @@ def test_five_wrong_codes_block_for_fifteen_minutes(client):
     assert client.get("/account", follow_redirects=False).status_code == 303
 
     with SessionLocal() as session:
-        user = session.scalar(select(User).where(User.email == EMAIL))
+        user = find_user_by_email(session, EMAIL)
         left = twofa_block_minutes_left(session, user.id)
         assert 14 <= left <= 15
         assert "two_fa_blocked" in _events()
@@ -480,7 +480,7 @@ def test_block_expires_and_login_works_again(client):
 
     # «перематываем» время: сдвигаем отметку блокировки на 16 минут назад
     with SessionLocal() as session:
-        user = session.scalar(select(User).where(User.email == EMAIL))
+        user = find_user_by_email(session, EMAIL)
         rows = session.scalars(
             select(LoginAttempt).where(LoginAttempt.key == f"2fablock:{user.id}")
         ).all()
@@ -582,7 +582,7 @@ def test_security_log_visible_in_account_and_isolated(client):
 
     # чужой журнал не показывается: у второго пользователя событий нет
     with SessionLocal() as session:
-        other = session.scalar(select(User).where(User.email == "other@bakery.test"))
+        other = find_user_by_email(session, "other@bakery.test")
         assert session.scalars(select(SecurityLog).where(SecurityLog.user_id == other.id)).all() == []
 
 

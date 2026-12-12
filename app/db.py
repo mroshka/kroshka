@@ -70,6 +70,10 @@ _LIGHT_MIGRATIONS: dict[str, dict[str, str]] = {
         "totp_enabled": "BOOLEAN DEFAULT 0 NOT NULL",
         "totp_confirmed_at": "DATETIME",
         "totp_last_step": "INTEGER",
+        # Слепой индекс e-mail (HMAC). Добавляется nullable: у старых строк его
+        # нет, а NOT NULL в ALTER TABLE без DEFAULT SQLite не примет.
+        # Заполняется миграцией _migrate_pii() при старте.
+        "email_hash": "VARCHAR(64)",
     },
     "sessions": {
         "verified": "BOOLEAN DEFAULT 1 NOT NULL",
@@ -101,6 +105,13 @@ def _apply_light_migrations() -> None:
                 except Exception:  # pragma: no cover - SQLite < 3.35 или ограничение СУБД
                     pass
 
+            # Уникальность e-mail теперь держится на слепом индексе: у шифротекста
+            # уникальности нет (один и тот же адрес шифруется по-разному).
+            # NULL-значения индекс пропускает — старые строки не мешают.
+            conn.execute(
+                text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email_hash ON users(email_hash)")
+            )
+
 
 def _migrate_totp_secrets() -> None:
     """Доводит секреты, сохранённые до включения шифрования, до формата `v1.`.
@@ -125,9 +136,117 @@ def _migrate_totp_secrets() -> None:
             db.commit()
 
 
+def _migrate_pii() -> None:
+    """Доводит персональные данные до шифрованного вида. Идемпотентно.
+
+    Зачем на старте, а не «когда-нибудь скриптом»: незашифрованная строка —
+    это дыра, которая тихо живёт в базе и попадает в бэкапы. Поэтому любой
+    старт приложения сначала лечит данные, и только потом начинает обслуживать
+    запросы.
+
+    Что делает:
+      * users  — считает `email_hash` и шифрует `email` + `display_name`;
+      * orders — шифрует `comment`;
+      * audit_log — шифрует `actor_email` и `ip`;
+      * sessions, security_logs — шифруют `ip`;
+      * login_attempts — чистит: там лежали ключи вида `acct:<e-mail>`
+        открытым текстом. Данные живут 15 минут и нужны только для счётчика,
+        так что удалить их безопаснее, чем переносить.
+    """
+    from sqlalchemy import delete, select
+
+    from .crypto import PII_PREFIX
+    from .models import AuditLog, LoginAttempt, Order, SecurityLog, User, UserSession
+    from .pii import email_index, encrypt_field, ip_index, normalize_email
+
+    def plain(column):
+        """«Колонка ещё не шифрована» — фильтр на стороне БД, а не в Python."""
+        return column.is_not(None) & ~column.like(PII_PREFIX + "%")
+
+    changed = 0
+    with SessionLocal() as db:
+        # --- users -------------------------------------------------------
+        for user in db.scalars(select(User).where(plain(User.email))).all():
+            normalized = normalize_email(user.email)
+            user.email_hash = email_index(normalized)
+            user.email = encrypt_field(normalized, user.email_hash, field="email")
+            changed += 1
+
+        for user in db.scalars(select(User).where(plain(User.display_name))).all():
+            if not user.email_hash:  # без индекса AAD не собрать — такую строку пропускаем
+                continue
+            user.display_name = encrypt_field(user.display_name, user.email_hash, field="display_name")
+            changed += 1
+
+        # --- orders ------------------------------------------------------
+        for order in db.scalars(select(Order).where(plain(Order.comment))).all():
+            if order.comment:
+                order.set_comment(order.comment)
+                changed += 1
+
+        # --- audit_log ---------------------------------------------------
+        for row in db.scalars(select(AuditLog).where(plain(AuditLog.actor_email))).all():
+            row.actor_email = encrypt_field(row.actor_email, row._owner, field="actor_email")
+            changed += 1
+        for row in db.scalars(select(AuditLog).where(plain(AuditLog.ip))).all():
+            if row.ip:
+                row.ip = encrypt_field(row.ip, row._owner, field="ip")
+                changed += 1
+
+        # Старые строки писали IP ещё и в текст: `detail='ip=1.2.3.4'`,
+        # `target='reg:1.2.3.4'`. Колонка теперь шифруется, а текст остался бы
+        # открытым — заменяем адрес на его слепой отпечаток.
+        for row in db.scalars(
+            select(AuditLog).where(AuditLog.detail.like("ip=%") | AuditLog.target.like("reg:%"))
+        ).all():
+            if row.detail.startswith("ip="):
+                row.detail = f"ip#{ip_index(row.detail[3:])[:8]}"
+                changed += 1
+            if row.target.startswith("reg:"):
+                row.target = f"reg:{ip_index(row.target[4:])[:16]}"
+                changed += 1
+
+        # --- sessions ----------------------------------------------------
+        for sess in db.scalars(select(UserSession).where(plain(UserSession.ip))).all():
+            if sess.ip:
+                sess.set_ip(sess.ip)
+                changed += 1
+
+        for sess in db.scalars(select(UserSession).where(plain(UserSession.user_agent))).all():
+            if sess.user_agent:
+                sess.set_user_agent(sess.user_agent)
+                changed += 1
+
+        for row in db.scalars(select(AuditLog).where(plain(AuditLog.user_agent))).all():
+            if row.user_agent:
+                row.user_agent = encrypt_field(row.user_agent, row._owner, field="user_agent")
+                changed += 1
+
+        # --- security_logs ----------------------------------------------
+        for log in db.scalars(select(SecurityLog).where(plain(SecurityLog.ip_address))).all():
+            if log.ip_address:
+                log.set_ip(log.ip_address)
+                changed += 1
+
+        for log in db.scalars(select(SecurityLog).where(plain(SecurityLog.user_agent))).all():
+            if log.user_agent:
+                log.set_user_agent(log.user_agent)
+                changed += 1
+
+        if changed:
+            db.commit()
+
+        # --- login_attempts ---------------------------------------------
+        # Ключи вида `acct:<e-mail>` — открытый текст. Живут 15 минут и нужны
+        # только счётчику, поэтому чистим, а не переносим.
+        db.execute(delete(LoginAttempt))
+        db.commit()
+
+
 def init_db() -> None:
     from . import models  # noqa: F401  (регистрация метаданных)
 
     Base.metadata.create_all(bind=engine)
     _apply_light_migrations()
     _migrate_totp_secrets()
+    _migrate_pii()

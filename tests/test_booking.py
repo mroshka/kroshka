@@ -71,11 +71,13 @@ def test_valid_booking_is_saved(client: TestClient, db):
 
     row = db.scalar(select(Reservation))
     assert row is not None
-    assert row.name == "Анна Петрова"
+    # в колонках — шифротекст, читать только через *_plain
+    assert row.name.startswith("p1.")
+    assert row.name_plain == "Анна Петрова"
     assert row.guests == 3
     assert row.status == "new"
     # телефон нормализован, хотя в форме были пробелы и дефисы
-    assert row.phone == "+375257777777"
+    assert row.phone_plain == "+375257777777"
     assert row.public_id != str(row.id)
     assert row.public_id.startswith("ST-")
 
@@ -86,7 +88,7 @@ def test_phone_is_normalized_to_single_form(client: TestClient, db):
         client.post("/booking", data=_payload(token, phone=raw), follow_redirects=False)
     rows = db.scalars(select(Reservation)).all()
     assert len(rows) == 4
-    assert {r.phone for r in rows} == {"+375257777777"}
+    assert {r.phone_plain for r in rows} == {"+375257777777"}
 
 
 def test_phone_display_is_human_readable(client: TestClient, db):
@@ -212,3 +214,34 @@ def test_reservations_page_requires_admin(client: TestClient, db):
     make_user("guest2@bakery.test")
     login(client, "guest2@bakery.test", USER_PASSWORD)
     assert client.get("/admin/reservations").status_code == 404
+
+
+def test_no_plaintext_pii_in_database(client: TestClient, db):
+    """Главная проверка: в файле БД не должно быть телефона и имени открытым текстом.
+
+    Читаем именно сырые байты файла, а не ORM: если шифрование когда-нибудь
+    сломают, тест это поймает, даже если страницы продолжают работать.
+    """
+    token = _csrf(client)
+    client.post("/booking", data=_payload(token), follow_redirects=False)
+
+    from app.db import engine
+
+    path = engine.url.database
+    raw = open(path, "rb").read()
+
+    assert b"+375257777777" not in raw
+    assert "Анна Петрова".encode("utf-8") not in raw
+    assert b"\xd0\x90\xd0\xbd\xd0\xbd\xd0\xb0" not in raw  # "Анна" в UTF-8
+
+
+def test_pii_ciphertext_is_bound_to_its_row(client: TestClient, db):
+    """Шифротекст нельзя переставить в другую строку: AAD привязан к public_id."""
+    token = _csrf(client)
+    client.post("/booking", data=_payload(token), follow_redirects=False)
+    row = db.scalar(select(Reservation))
+
+    from app.crypto import decrypt_pii
+
+    assert decrypt_pii(row.phone, row.public_id) == "+375257777777"
+    assert decrypt_pii(row.phone, "ST-FFFFFF") == ""
