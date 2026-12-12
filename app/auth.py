@@ -297,11 +297,14 @@ SECURITY_EVENT_LABELS: dict[str, str] = {
     "login_success": "Успешный вход",
     "login_failed_password": "Неудачная попытка входа",
     "login_failed_2fa": "Неверный код второго фактора",
+    "login_trusted_device": "Вход с доверенного устройства",
     "two_fa_enabled": "Двухфакторная аутентификация включена",
     "two_fa_disabled": "Двухфакторная аутентификация отключена",
     "two_fa_blocked": "Проверка второго фактора заблокирована",
     "backup_code_used": "Использован резервный код",
     "password_changed": "Пароль изменён",
+    "guard_device_revoked": "Доверенное устройство отозвано",
+    "guard_devices_revoked_all": "Снято доверие со всех устройств",
 }
 
 

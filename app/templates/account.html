@@ -37,15 +37,22 @@
 </section>
 
 <section class="panel">
-  <h2>Двухфакторная аутентификация</h2>
+  <div class="panel-head">
+    <h2>Крошка Guard</h2>
+    <a class="button small-btn" href="/account/guard">Управление Guard →</a>
+  </div>
   {% if user.totp_enabled %}
     <p>
-      <span class="badge st-ready">включена</span>
+      <span class="badge st-ready">включён</span>
       Способ: <strong>TOTP</strong> (RFC 6238) — при входе нужен шестизначный код
       из приложения-аутентификатора.
       {% if user.totp_confirmed_at %}
-        Подтверждена {{ user.totp_confirmed_at.strftime('%d.%m.%Y') }}.
+        Подтверждён {{ user.totp_confirmed_at.strftime('%d.%m.%Y') }}.
       {% endif %}
+    </p>
+    <p class="muted small">
+      Доверенных устройств: <strong>{{ devices|length }}</strong> — на них код
+      не спрашивается. Управление и отзыв — на странице Guard.
     </p>
 
     <p>

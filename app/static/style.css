@@ -844,3 +844,81 @@ label.has-error select { border-color: var(--berry); background: #fff5f8; }
   .topbar nav > a,
   .topbar nav button.link { padding: 7px 9px; font-size: 13.5px; }
 }
+
+/* ================= Крошка Guard ================= */
+.panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.panel-head h2 { margin: 0 0 6px; }
+.small-btn { padding: 7px 14px; font-size: 14px; border-radius: 12px; }
+
+.guard-badge {
+  width: 68px; height: 68px; margin: 0 auto 14px;
+  display: grid; place-items: center;
+  border-radius: 22px; color: var(--gold);
+  background: radial-gradient(circle at 30% 20%, #ffe6f0, #ffd2e3);
+  box-shadow: 0 14px 30px rgba(230, 0, 110, .18);
+}
+.guard-panel { text-align: center; }
+.guard-panel h1 { margin-top: 2px; }
+.guard-panel .guard-form { text-align: left; margin-top: 18px; }
+.guard-code { max-width: 280px; margin: 6px auto 0; display: block; }
+
+.guard-remember {
+  display: flex; gap: 10px; align-items: flex-start;
+  margin: 16px 0 4px; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 14px;
+  background: var(--ivory); font-weight: 600; cursor: pointer;
+}
+.guard-remember input {
+  margin-top: 3px; width: 18px; height: 18px; flex: 0 0 auto;
+  accent-color: var(--berry);
+}
+.guard-remember .block { display: block; font-weight: 400; margin-top: 3px; }
+.guard-submit { width: 100%; margin-top: 10px; }
+
+.guard-help {
+  margin: 20px 0 0; padding-top: 12px;
+  border-top: 1px solid var(--line); text-align: left;
+}
+.guard-help summary { cursor: pointer; font-weight: 700; color: var(--berry); }
+.guard-help p:first-of-type { margin-top: 8px; }
+
+.guard-head {
+  display: flex; flex-wrap: wrap; gap: 18px;
+  align-items: center; justify-content: space-between;
+}
+.guard-head-main { display: flex; gap: 16px; align-items: center; }
+.guard-head-main .guard-badge { margin: 0; width: 56px; height: 56px; border-radius: 18px; }
+.guard-head-main h1 { margin: 2px 0 4px; }
+.guard-head-main p { margin: 0; max-width: 560px; }
+
+.guard-steps { margin: 0; padding-left: 20px; color: var(--ink-soft); }
+.guard-steps li { margin-bottom: 10px; }
+
+.device-table td:last-child { text-align: right; }
+.device-table form { margin: 0; }
+
+/* На узком экране таблица устройств превращается в карточки:
+   пять колонок в 390px не читаются, а горизонтальный скролл прячет кнопку. */
+@media (max-width: 640px) {
+  .device-table thead { display: none; }
+  .device-table, .device-table tbody, .device-table tr, .device-table td { display: block; width: 100%; }
+  .device-table tr {
+    padding: 12px 0; border-bottom: 1px solid var(--line);
+  }
+  .device-table tr:last-child { border-bottom: 0; }
+  .device-table td {
+    display: flex; justify-content: space-between; align-items: baseline;
+    gap: 12px; padding: 3px 0; text-align: right;
+  }
+  .device-table td::before {
+    content: attr(data-label);
+    flex: 0 0 auto; color: var(--ink-soft);
+    font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  }
+  .device-table td:last-child { display: block; text-align: left; padding-top: 8px; }
+  .device-table td:last-child::before { content: none; }
+  .device-table td:last-child button { width: 100%; }
+}

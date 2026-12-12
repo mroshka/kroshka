@@ -1,9 +1,23 @@
 {% extends "base.html" %}
-{% block title %}Подтверждение входа — {{ site_name }}{% endblock %}
+{% block title %}Крошка Guard — подтверждение входа{% endblock %}
 {% block content %}
-<section class="panel narrow">
-  <p class="hero-kicker dark">Второй шаг</p>
-  <h1>Введите код</h1>
+<section class="panel narrow guard-panel">
+  <div class="guard-badge" aria-hidden="true">
+    <svg viewBox="0 0 48 56" width="40" height="46" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M24 2 44 9v17c0 12.5-8.4 22.6-20 27C12.4 48.6 4 38.5 4 26V9L24 2Z"
+            fill="url(#g1)" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="m15.5 27.5 6 6 11.5-12" stroke="#fff" stroke-width="3.4"
+            stroke-linecap="round" stroke-linejoin="round"/>
+      <defs>
+        <linearGradient id="g1" x1="4" y1="2" x2="44" y2="53" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#ff5fa2"/><stop offset="1" stop-color="#e6006e"/>
+        </linearGradient>
+      </defs>
+    </svg>
+  </div>
+
+  <p class="hero-kicker dark">Крошка Guard</p>
+  <h1>Подтвердите вход</h1>
 
   {% if blocked_minutes %}
     <div class="error">
@@ -24,26 +38,41 @@
 
     {% if error %}<div class="error">{{ error }}</div>{% endif %}
 
-    <form method="post" action="/login/2fa">
+    <form method="post" action="/login/2fa" class="guard-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="next" value="{{ next or '/account' }}">
-      <label>Код из приложения или резервный код
+      <label class="code-label">Код из приложения или резервный код
         <input type="text" name="code" required inputmode="text" maxlength="9"
                autocomplete="one-time-code" autofocus
-               placeholder="123456" class="code-input">
+               placeholder="000000" class="code-input guard-code">
       </label>
-      <button type="submit" class="primary">Подтвердить</button>
+
+      <label class="guard-remember">
+        <input type="checkbox" name="remember" value="1" {% if remember %}checked{% endif %}>
+        <span>
+          Запомнить это устройство на {{ trust_days or 30 }} дней
+          <span class="muted small block">
+            Код на этом браузере больше не спросим. Доверие снимается сменой пароля
+            или в разделе «Крошка Guard».
+          </span>
+        </span>
+      </label>
+
+      <button type="submit" class="primary guard-submit">Подтвердить</button>
     </form>
 
-    <p class="muted small mt">
-      Телефон потерян? Введите один из 10 резервных кодов из сохранённого списка
-      в то же поле — формат вида <code>A1B2-C3D4</code>. Каждый код работает один раз.
-      {% if codes_left is not none %}Осталось неиспользованных: {{ codes_left }}.{% endif %}
-    </p>
-    <p class="muted small">
-      Коды не сохранились? Вход без второго фактора невозможен — попросите
-      администратора сбросить его через <code>scripts/reset_2fa.py</code>.
-    </p>
+    <details class="guard-help">
+      <summary>Нет доступа к телефону?</summary>
+      <p class="muted small">
+        Введите один из 10 резервных кодов из сохранённого списка в то же поле —
+        формат вида <code>A1B2-C3D4</code>. Каждый код работает один раз.
+        {% if codes_left is not none %}Осталось неиспользованных: {{ codes_left }}.{% endif %}
+      </p>
+      <p class="muted small">
+        Коды не сохранились? Вход без второго фактора невозможен — попросите
+        администратора сбросить его через <code>scripts/reset_2fa.py</code>.
+      </p>
+    </details>
   {% endif %}
 
   <p class="muted small"><a href="/login">← вернуться к входу</a></p>

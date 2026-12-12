@@ -21,8 +21,8 @@ from ..auth import (
     revoke_session,
 )
 from ..config import settings
-from ..models import BackupCode
-from .. import crypto, twofa
+from ..models import BackupCode, TrustedDevice
+from .. import crypto, guard, twofa
 from ..deps import DbDep, csrf_protect, require_user
 from ..models import Order, SecurityLog, User, utcnow
 from ..schemas import PasswordChangeForm, ProfileForm, error_message
@@ -72,6 +72,7 @@ def account_page(request: Request, db: DbDep, user: Annotated[User, Depends(requ
         page="account",
         orders=orders,
         codes_left=backup_codes_left(db, user.id) if user.totp_enabled else 0,
+        devices=guard.active_devices(db, user.id) if user.totp_enabled else [],
         security_events=security_events,
         event_labels=SECURITY_EVENT_LABELS,
     )
@@ -135,7 +136,16 @@ async def change_password(
     # Смена пароля убивает ВСЕ прочие сессии — украденная cookie перестаёт работать.
     sess = getattr(request.state, "session", None)
     killed = revoke_all_user_sessions(db, user.id, except_id=sess.id if sess else None)
-    audit(db, request, "password.change", actor=user, detail=f"revoked_sessions={killed}")
+    # И снимает доверие со всех устройств: «запомнить меня» не должно переживать
+    # смену пароля, иначе старый ноутбук остался бы входом в аккаунт.
+    untrusted = guard.revoke_all(db, user.id)
+    audit(
+        db,
+        request,
+        "password.change",
+        actor=user,
+        detail=f"revoked_sessions={killed} untrusted={untrusted}",
+    )
     log_security(db, request, user, "password_changed")
     flash(request, "Пароль изменён. Остальные сессии завершены.")
     return RedirectResponse("/account", status_code=303)
@@ -332,6 +342,9 @@ async def twofa_enable(
     # Если аккаунт увели, включение 2FA выкидывает чужие сессии.
     sess = getattr(request.state, "session", None)
     revoked = revoke_all_user_sessions(db, user.id, except_id=sess.id if sess else None)
+    # Доверие, выданное до включения Guard, больше не действует: привязка
+    # изменилась, старые «запомненные» браузеры должны пройти код заново.
+    guard.revoke_all(db, user.id)
 
     audit(db, request, "2fa.enabled", actor=user, target=f"user:{user.id}", detail=f"revoked={revoked}")
     log_security(db, request, user, "two_fa_enabled")
@@ -417,7 +430,98 @@ async def twofa_disable(
 
     sess = getattr(request.state, "session", None)
     revoke_all_user_sessions(db, user.id, except_id=sess.id if sess else None)
+    # Без второго фактора «доверенные устройства» бессмысленны, а после
+    # повторного включения старые записи не должны пропускать вход.
+    guard.revoke_all(db, user.id)
     audit(db, request, "2fa.disabled", actor=user, target=f"user:{user.id}")
     log_security(db, request, user, "two_fa_disabled")
     flash(request, "Двухфакторная аутентификация отключена")
     return RedirectResponse("/account", status_code=303)
+
+
+# ---------------------------------------------------------------------------
+# Крошка Guard: доверенные устройства
+#
+# Логика «запомнить этот браузер» живёт в app/guard.py. Здесь — только
+# страница управления и две операции, обе привязаны к user_id в самом SQL:
+# чужой id устройства даёт 404, а не «отказано» (не подтверждаем существование).
+# ---------------------------------------------------------------------------
+@router.get("/account/guard")
+def guard_page(
+    request: Request,
+    db: DbDep,
+    user: Annotated[User, Depends(require_user)],
+):
+    devices = guard.active_devices(db, user.id) if user.totp_enabled else []
+    events = db.scalars(
+        select(SecurityLog)
+        .where(SecurityLog.user_id == user.id)
+        .order_by(SecurityLog.created_at.desc(), SecurityLog.id.desc())
+        .limit(8)
+    ).all()
+    return render(
+        request,
+        "account/guard.html",
+        page="account",
+        devices=devices,
+        codes_left=backup_codes_left(db, user.id) if user.totp_enabled else 0,
+        security_events=events,
+        event_labels=SECURITY_EVENT_LABELS,
+        trust_days=guard.TRUST_DAYS,
+        now=utcnow(),
+    )
+
+
+@router.post("/account/guard/devices/{device_id}/revoke")
+async def guard_revoke_device(
+    device_id: str,
+    request: Request,
+    db: DbDep,
+    user: Annotated[User, Depends(require_user)],
+    _csrf: Annotated[None, Depends(csrf_protect)],
+):
+    device = db.scalar(
+        select(TrustedDevice).where(
+            TrustedDevice.id == device_id[:32], TrustedDevice.user_id == user.id
+        )
+    )
+    if device is None:
+        raise HTTPException(status_code=404)
+
+    guard.revoke(db, device)
+    audit(
+        db,
+        request,
+        "guard.device_revoked",
+        actor=user,
+        target=f"user:{user.id}",
+        detail=f"dev#{device.id[:8]}",
+    )
+    log_security(db, request, user, "guard_device_revoked")
+
+    resp = RedirectResponse("/account/guard", status_code=303)
+    # Если снимаем доверие с этого же браузера — cookie больше не нужна.
+    if (request.cookies.get(guard.COOKIE_NAME) or "").startswith(f"{device.id}."):
+        guard.clear_cookie(resp)
+    flash(request, "Устройство больше не доверенное — при следующем входе спросим код")
+    return resp
+
+
+@router.post("/account/guard/devices/revoke-all")
+async def guard_revoke_all_devices(
+    request: Request,
+    db: DbDep,
+    user: Annotated[User, Depends(require_user)],
+    _csrf: Annotated[None, Depends(csrf_protect)],
+):
+    # Текущее устройство оставляем доверенным: иначе человек выкинет сам себя
+    # и при следующем входе получит код, хотя только что был в кабинете.
+    current = guard.lookup(db, request, user)
+    killed = guard.revoke_all(db, user.id, except_id=current.id if current else None)
+    audit(db, request, "guard.devices_revoked_all", actor=user, detail=f"revoked={killed}")
+    log_security(db, request, user, "guard_devices_revoked_all")
+    if killed:
+        flash(request, f"Снято доверие с устройств: {killed}. Этот браузер остался доверенным")
+    else:
+        flash(request, "Доверенных устройств не было")
+    return RedirectResponse("/account/guard", status_code=303)

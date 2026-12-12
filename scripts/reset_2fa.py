@@ -30,10 +30,12 @@ from app.models import (  # noqa: E402
     BackupCode,
     LoginAttempt,
     SecurityLog,
+    TrustedDevice,
     User,
     UserSession,
     utcnow,
 )
+from app.pii import encrypt_field  # noqa: E402
 from app.security import normalize_email  # noqa: E402
 
 
@@ -83,32 +85,42 @@ def main() -> int:
             sess.revoked_at = utcnow()
             revoked += 1
 
-        db.add(
-            AuditLog(
-                event="2fa.reset_cli",
-                outcome="ok",
-                actor_user_id=None,
-                actor_email="cli",
-                ip="local",
-                user_agent="scripts/reset_2fa",
-                target=f"user:{user.id}",
-                detail="method=totp",
-                request_id="",
+        # И доверенные устройства: иначе после повторного включения Guard
+        # старые браузеры снова проходили бы вход без кода.
+        untrusted = 0
+        for device in db.scalars(
+            select(TrustedDevice).where(
+                TrustedDevice.user_id == user.id, TrustedDevice.revoked_at.is_(None)
             )
+        ):
+            device.revoked_at = utcnow()
+            untrusted += 1
+
+        audit_row = AuditLog(
+            event="2fa.reset_cli",
+            outcome="ok",
+            actor_user_id=None,
+            target=f"user:{user.id}",
+            detail="method=totp",
+            request_id="",
         )
+        # IP и User-Agent в журналах шифруются: пишем их через тот же слой,
+        # что и приложение, иначе админка покажет прочерк вместо значения.
+        audit_row.ip = encrypt_field("local", audit_row._owner, field="ip")
+        audit_row.user_agent = encrypt_field(
+            "scripts/reset_2fa", audit_row._owner, field="user_agent"
+        )
+        db.add(audit_row)
+
         # Дублируем в журнал владельца: он должен видеть, что второй фактор
         # отключили не он, а администратор через сервер.
-        db.add(
-            SecurityLog(
-                user_id=user.id,
-                event_type="two_fa_disabled",
-                ip_address="local",
-                user_agent="scripts/reset_2fa",
-            )
-        )
+        log_row = SecurityLog(user_id=user.id, event_type="two_fa_disabled", created_at=utcnow())
+        log_row.set_ip("local")
+        log_row.set_user_agent("scripts/reset_2fa")
+        db.add(log_row)
         db.commit()
 
-    print(f"готово: второй фактор отключён, сессий отозвано: {revoked}")
+    print(f"готово: второй фактор отключён, сессий отозвано: {revoked}, устройств: {untrusted}")
     return 0
 
 

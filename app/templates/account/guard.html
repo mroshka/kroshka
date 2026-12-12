@@ -1,0 +1,170 @@
+{% extends "base.html" %}
+{% block title %}Крошка Guard — {{ site_name }}{% endblock %}
+{% block content %}
+<section class="panel guard-head">
+  <div class="guard-head-main">
+    <div class="guard-badge" aria-hidden="true">
+      <svg viewBox="0 0 48 56" width="34" height="40" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M24 2 44 9v17c0 12.5-8.4 22.6-20 27C12.4 48.6 4 38.5 4 26V9L24 2Z"
+              fill="url(#g2)" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="m15.5 27.5 6 6 11.5-12" stroke="#fff" stroke-width="3.4"
+              stroke-linecap="round" stroke-linejoin="round"/>
+        <defs>
+          <linearGradient id="g2" x1="4" y1="2" x2="44" y2="53" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#ff5fa2"/><stop offset="1" stop-color="#e6006e"/>
+          </linearGradient>
+        </defs>
+      </svg>
+    </div>
+    <div>
+      <p class="hero-kicker dark">Защита входа</p>
+      <h1>Крошка Guard</h1>
+      <p class="muted">
+        Второй фактор плюс доверенные устройства: код спрашиваем только там,
+        где вы ещё не подтверждали вход.
+      </p>
+    </div>
+  </div>
+  <p>
+    {% if user.totp_enabled %}
+      <span class="badge st-ready">включён</span>
+      {% if user.totp_confirmed_at %}
+        <span class="muted small">с {{ user.totp_confirmed_at.strftime('%d.%m.%Y') }}</span>
+      {% endif %}
+    {% else %}
+      <span class="badge st-new">выключен</span>
+    {% endif %}
+  </p>
+</section>
+
+{% if user.totp_enabled %}
+<section class="panel">
+  <h2>Доверенные устройства</h2>
+  <p class="muted small">
+    Здесь браузеры, которым разрешено входить без кода. Доверие живёт
+    {{ trust_days }} дней и снимается само при смене пароля или отключении Guard.
+    Если видите незнакомое устройство — снимите доверие и смените пароль.
+  </p>
+
+  {% if devices %}
+  <table class="device-table">
+    <thead>
+      <tr><th>Устройство</th><th>Добавлено</th><th>Последний вход</th><th>Действует до</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for d in devices %}
+      <tr>
+        <td data-label="Устройство"><strong>{{ d.label_plain }}</strong></td>
+        <td data-label="Добавлено">{{ d.created_at.strftime('%d.%m.%Y') }}</td>
+        <td data-label="Последний вход">{{ d.last_used_at.strftime('%d.%m.%Y, %H:%M') }}</td>
+        <td data-label="Действует до">
+          {{ d.expires_at.strftime('%d.%m.%Y') }}
+          <span class="muted small">({{ (d.expires_at - now).days }} дн.)</span>
+        </td>
+        <td class="actions">
+          <form method="post" action="/account/guard/devices/{{ d.id }}/revoke">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="danger small-btn">Снять доверие</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <form method="post" action="/account/guard/devices/revoke-all" class="mt">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="danger">Снять доверие со всех, кроме этого браузера</button>
+  </form>
+  {% else %}
+  <div class="notice">
+    Доверенных устройств нет — код спрашивается при каждом входе. Поставьте
+    галочку «Запомнить это устройство» на экране подтверждения, чтобы не вводить
+    код каждый раз.
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Резервные коды</h2>
+  <p>
+    Осталось <strong>{{ codes_left }}</strong> из 10.
+    {% if codes_left == 0 %}
+      <strong>Список пуст</strong> — при потере телефона войти не получится.
+    {% elif codes_left <= 3 %}
+      Заканчиваются — выпустите новый список заранее.
+    {% endif %}
+  </p>
+  <div class="two">
+    <form method="post" action="/account/2fa/backup-codes">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Пароль для новых кодов
+        <input type="password" name="password" required maxlength="256" autocomplete="current-password">
+      </label>
+      <button type="submit">Перевыпустить резервные коды</button>
+      <p class="muted small">Новый список аннулирует старый и показывается один раз.</p>
+    </form>
+    <div>
+      <p class="muted small">
+        Резервный код — это одноразовый «ключ на случай потери телефона».
+        Он вводится в то же поле, что и код из приложения.
+      </p>
+      <p><a class="button" href="/account">← в личный кабинет</a></p>
+    </div>
+  </div>
+</section>
+{% else %}
+<section class="panel">
+  <h2>Guard выключен</h2>
+  <p>
+    Сейчас вход защищён только паролем. Включите Крошка Guard: после пароля сайт
+    будет спрашивать шестизначный код из приложения-аутентификатора, а доверенные
+    устройства позволят не вводить его каждый раз.
+  </p>
+  <p class="mt"><a class="button primary" href="/account/2fa/setup">Включить Крошка Guard</a></p>
+</section>
+{% endif %}
+
+<section class="panel">
+  <h2>Как это работает</h2>
+  <ol class="guard-steps">
+    <li>
+      <strong>Пароль.</strong> Первый фактор — то, что вы знаете. Он проверяется
+      всегда, и без него Guard не включается.
+    </li>
+    <li>
+      <strong>Код.</strong> Второй фактор — то, что у вас есть: приложение
+      с TOTP (RFC 6238). Код живёт 30 секунд, повторно им воспользоваться нельзя.
+    </li>
+    <li>
+      <strong>Доверие.</strong> Верный код можно «запомнить» на этом браузере.
+      В базе хранится только HMAC от случайного токена — украсть доверие из
+      дампа БД невозможно.
+    </li>
+  </ol>
+</section>
+
+<section class="panel">
+  <h2>Последние события входа</h2>
+  <p class="muted small">
+    Журнал по этому аккаунту. Вход с незнакомого устройства — повод сменить пароль.
+  </p>
+  {% if security_events %}
+  <table>
+    <thead><tr><th>Когда</th><th>Событие</th><th>IP</th><th>Устройство</th></tr></thead>
+    <tbody>
+      {% for e in security_events %}
+      <tr>
+        <td>{{ e.created_at.strftime('%d.%m.%Y, %H:%M') }}</td>
+        <td>{{ event_labels.get(e.event_type, e.event_type) }}</td>
+        <td><code>{{ e.ip_address_plain or '—' }}</code></td>
+        <td class="muted small">{{ (e.user_agent_plain or '—')|truncate(42, true, '…') }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Событий пока нет.</p>
+  {% endif %}
+</section>
+{% endblock %}

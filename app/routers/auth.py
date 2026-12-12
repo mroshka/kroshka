@@ -31,7 +31,7 @@ from ..config import settings
 from ..deps import ContextDep, DbDep, csrf_protect
 from ..models import User, utcnow
 from ..pii import ip_index
-from .. import crypto, twofa
+from .. import crypto, guard, twofa
 from ..schemas import LoginForm, RegisterForm, error_message
 from ..security import (
     attempts_count,
@@ -222,6 +222,24 @@ async def login(
         revoke_session(db, old)
 
     if authed.totp_enabled:
+        # Доверенное устройство: код уже вводили, показывать снова не нужно.
+        # Это единственная ветка, где второй фактор пропускается, — и только
+        # при живой cookie, HMAC которой совпал с записью в БД.
+        device = guard.lookup(db, request, authed)
+        if device is not None:
+            guard.touch(db, device)
+            resp = RedirectResponse(next_url, status_code=303)
+            create_session(db, request, resp, authed)
+            audit(
+                db,
+                request,
+                "login.2fa.trusted",
+                actor=authed,
+                detail=f"dev#{device.id[:8]}",
+            )
+            log_security(db, request, authed, "login_trusted_device")
+            return resp
+
         # Пароль верный, но выдаём только «полусессию» на несколько минут.
         resp = RedirectResponse(f"/login/2fa?next={quote(next_url, safe='')}", status_code=303)
         create_session(
@@ -281,6 +299,7 @@ def twofa_page(request: Request, db: DbDep, _ctx: ContextDep, next: str | None =
         next=safe_next_url(next),
         codes_left=backup_codes_left(db, user.id),
         blocked_minutes=twofa_block_minutes_left(db, user.id),
+        trust_days=guard.TRUST_DAYS,
     )
 
 
@@ -298,6 +317,7 @@ async def twofa_submit(
     form = await request.form()
     next_url = safe_next_url(form.get("next") if isinstance(form.get("next"), str) else None)
     code = form.get("code") if isinstance(form.get("code"), str) else ""
+    remember = form.get("remember") == "1"
 
     key = f"2fa:{sess.id}"
     user = db.get(User, sess.user_id)
@@ -356,6 +376,8 @@ async def twofa_submit(
             next=next_url,
             codes_left=backup_codes_left(db, user.id),
             blocked_minutes=0,
+            trust_days=guard.TRUST_DAYS,
+            remember=remember,
             error=f"Неверный код. Осталось попыток: {remaining}.",
         )
 
@@ -368,4 +390,10 @@ async def twofa_submit(
     promote_session(db, sess, resp)
     audit(db, request, "login.2fa.ok", actor=user, detail="backup-code" if used_backup else "totp")
     log_security(db, request, user, "backup_code_used" if used_backup else "login_success")
+
+    if remember:
+        # Доверие выдаём ТОЛЬКО после верного кода — до этого момента запись
+        # в trusted_devices ничего бы не значила, но и появляться ей рано.
+        device = guard.issue(db, request, resp, user)
+        audit(db, request, "2fa.device_trusted", actor=user, detail=f"dev#{device.id[:8]}")
     return resp

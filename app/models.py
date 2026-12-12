@@ -92,6 +92,9 @@ class User(Base):
 
     sessions: Mapped[list["UserSession"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     orders: Mapped[list["Order"]] = relationship(back_populates="user")
+    trusted_devices: Mapped[list["TrustedDevice"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
     # --- создание и чтение PII -------------------------------------------
     @classmethod
@@ -180,6 +183,46 @@ class UserSession(Base):
 
     def set_user_agent(self, ua: str) -> None:
         self.user_agent = encrypt_field((ua or "")[:255], self.id, field="user_agent")
+
+
+class TrustedDevice(Base):
+    """Доверенное устройство: на нём второй фактор не спрашивают (как в Steam Guard).
+
+    В БД лежит только HMAC от токена из cookie — по дампу базы войти нельзя.
+    `label` («Chrome · macOS») шифруется как PII: связка браузера и ОС вместе
+    с журналом входов позволяет узнавать человека, а нам нужно лишь показать
+    владельцу «вот эти устройства я помню».
+    """
+
+    __tablename__ = "trusted_devices"
+    __table_args__ = (
+        Index("ix_trusted_user_active", "user_id", "revoked_at"),
+        Index("ix_trusted_expires", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)  # uuid4().hex, не секрет
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    # HMAC(браузер + язык + user_id): необратимый, нужен только для замены дубля
+    device_key: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    label: Mapped[str] = mapped_column(String(300), default="", nullable=False)  # шифротекст
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="trusted_devices")
+
+    @property
+    def label_plain(self) -> str:
+        return decrypt_pii(self.label, self.id, field="label") or "Устройство"
+
+    def set_label(self, value: str) -> None:
+        self.label = encrypt_field((value or "")[:80], self.id, field="label")
+
+    @property
+    def is_active(self) -> bool:
+        return self.revoked_at is None and self.expires_at > utcnow()
 
 
 class BackupCode(Base):

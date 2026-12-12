@@ -278,6 +278,25 @@ ROUTES: list[Route] = [
           "Генерирует новый набор из 10 одноразовых кодов, старые перестают работать. "
           "Требует пароль. Показывается один раз.",
           body="TwoFactorCodeForm", page=True, auth="user"),
+    Route("get", "/account/guard", "account", "Крошка Guard: доверенные устройства",
+          "Статус второго фактора, список браузеров, которым разрешён вход без кода, "
+          "остаток резервных кодов и последние события входа. Доверие живёт 30 дней "
+          "и снимается при смене пароля, отключении Guard или сбросе 2FA.",
+          page=True, auth="user"),
+    Route("post", "/account/guard/devices/{device_id}/revoke", "account",
+          "Снять доверие с устройства",
+          "Отзывает одно доверенное устройство. Чужой `device_id` даёт 404: фильтр по "
+          "`user_id` стоит внутри SQL-запроса. Если отзывается текущий браузер, его "
+          "cookie очищается.",
+          body="CsrfOnlyForm", redirect=True, auth="user",
+          params=[{"name": "device_id", "in": "path", "required": True, "schema": {"type": "string"},
+                   "description": "id доверенного устройства (32 hex)"}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+    Route("post", "/account/guard/devices/revoke-all", "account",
+          "Снять доверие со всех устройств",
+          "Отзывает все доверенные устройства, кроме текущего браузера: иначе человек "
+          "выкинул бы сам себя и при следующем входе получил код.",
+          body="CsrfOnlyForm", redirect=True, auth="user"),
     # ---------------- админ-панель ----------------
     Route("get", "/admin", "admin", "Дашборд",
           "Сводка: количество заявок по статусам, товары, пользователи, последние события аудита.",
@@ -529,6 +548,11 @@ def build_spec() -> dict[str, Any]:
                 "description": "6 цифр из приложения-аутентификатора либо резервный код `A1B2-C3D4`",
                 "minLength": 6,
                 "maxLength": 9,
+            },
+            "remember": {
+                "type": "string",
+                "enum": ["1"],
+                "description": "«1» — запомнить это устройство на 30 дней (доверие Крошка Guard)",
             },
             "csrf_token": dict(CSRF_PROPERTY),
         },

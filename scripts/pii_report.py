@@ -35,6 +35,7 @@ ENCRYPTED_COLUMNS: dict[str, tuple[str, ...]] = {
     "audit_log": ("actor_email", "ip", "user_agent"),
     "sessions": ("ip", "user_agent"),
     "security_logs": ("ip_address", "user_agent"),
+    "trusted_devices": ("label",),
 }
 
 # Разрешённые «ложные срабатывания»: служебные строки, которые не являются PII.

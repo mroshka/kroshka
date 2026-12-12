@@ -984,6 +984,122 @@
         ]
       }
     },
+    "/account/guard": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Крошка Guard: доверенные устройства",
+        "operationId": "get_account_guard",
+        "responses": {
+          "200": {
+            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          }
+        },
+        "description": "Статус второго фактора, список браузеров, которым разрешён вход без кода, остаток резервных кодов и последние события входа. Доверие живёт 30 дней и снимается при смене пароля, отключении Guard или сбросе 2FA.",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/account/guard/devices/{device_id}/revoke": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Снять доверие с устройства",
+        "operationId": "post_account_guard_devices_device_id_revoke",
+        "responses": {
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "description": "Отзывает одно доверенное устройство. Чужой `device_id` даёт 404: фильтр по `user_id` стоит внутри SQL-запроса. Если отзывается текущий браузер, его cookie очищается.",
+        "parameters": [
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "id доверенного устройства (32 hex)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CsrfOnlyForm"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/account/guard/devices/revoke-all": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Снять доверие со всех устройств",
+        "operationId": "post_account_guard_devices_revoke-all",
+        "responses": {
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "description": "Отзывает все доверенные устройства, кроме текущего браузера: иначе человек выкинул бы сам себя и при следующем входе получил код.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CsrfOnlyForm"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/admin": {
       "get": {
         "tags": [
@@ -2048,6 +2164,13 @@
             "description": "6 цифр из приложения-аутентификатора либо резервный код `A1B2-C3D4`",
             "minLength": 6,
             "maxLength": 9
+          },
+          "remember": {
+            "type": "string",
+            "enum": [
+              "1"
+            ],
+            "description": "«1» — запомнить это устройство на 30 дней (доверие Крошка Guard)"
           },
           "csrf_token": {
             "type": "string",
