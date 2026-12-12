@@ -36,11 +36,14 @@ DEMO_EMAIL = "guest@bakery.local"
 CREDENTIALS_FILE = ROOT / "ДОСТУП-ГОСТЯ.txt"
 
 # (статус, комментарий, [(slug, количество), …])
+# Слаги — только из текущего меню (scripts/seed.py, DEMO_PRODUCTS). Старое
+# меню лежит в LEGACY_SLUGS и выключено: если сослаться на него, на чистой
+# установке заявки молча не создадутся (сумма = 0 и строка пропускается).
 DEMO_ORDERS: list[tuple[str, str, list[tuple[str, int]]]] = [
-    ("new", "Нужно к 9:00, пожалуйста.", [("hleb-borodinskiy", 2), ("baget-fransuzskiy", 1)]),
-    ("confirmed", "Самовывоз после 18:00.", [("pirog-vishnya", 1)]),
-    ("ready", "День рождения, заверните красиво.", [("kruassan-slivochnyy", 6), ("ekler-shokolad", 4)]),
-    ("done", "Спасибо, всё было вкусно!", [("vatrushka-tvorog", 3)]),
+    ("new", "Нужно к 9:00, пожалуйста.", [("sdobnaya-shokolad", 2), ("bulochka-mak", 1)]),
+    ("confirmed", "Самовывоз после 18:00.", [("pirog-griby", 1)]),
+    ("ready", "День рождения, заверните красиво.", [("plushka-tvorog", 6), ("medovik", 4)]),
+    ("done", "Спасибо, всё было вкусно!", [("sloenaya-bulochka", 3)]),
 ]
 
 
@@ -94,9 +97,11 @@ def main() -> int:
 
         created = 0
         for status, comment, lines in DEMO_ORDERS:
-            total = sum(products[slug].price_cents * qty for slug, qty in lines if slug in products)
-            if total == 0:
+            missing = [slug for slug, _ in lines if slug not in products]
+            if missing:
+                print(f"пропущена заявка: нет товаров {', '.join(missing)}", file=sys.stderr)
                 continue
+            total = sum(products[slug].price_cents * qty for slug, qty in lines)
 
             # Заявку с таким же набором позиций уже создавали — не дублируем.
             # Искать по комментарию больше нельзя: он зашифрован (у каждого

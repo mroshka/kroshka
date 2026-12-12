@@ -35,6 +35,23 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _abs_sqlite_url(url: str) -> str:
+    """Приводит относительный путь SQLite к абсолютному от корня проекта.
+
+    `sqlite:///./bakery.db` иначе означает файл в текущем каталоге процесса:
+    при запуске из другого каталога (systemd, песочница хостинга) приложение
+    просто не находит базу. Абсолютные пути (`sqlite:////var/lib/...`) и
+    `:memory:` не трогаем.
+    """
+    prefix = "sqlite:///"
+    if not url.startswith(prefix) or url.startswith(prefix + "/"):
+        return url
+    path = url[len(prefix):]
+    if not path or path == ":memory:" or os.path.isabs(path):
+        return url
+    return prefix + str((BASE_DIR / path).resolve())
+
+
 def _decode_key(raw: str) -> bytes | None:
     """32 байта из base64url, base64 или hex. None — если формат не тот."""
     import base64
@@ -99,6 +116,13 @@ class Settings:
         # --- БД ---
         default_db = f"sqlite:///{BASE_DIR / 'bakery.db'}"
         self.database_url: str = os.getenv("DATABASE_URL", default_db).strip()
+
+        # Относительный путь в DATABASE_URL считаем от корня проекта, а не от
+        # текущего каталога процесса. Иначе `sqlite:///./bakery.db` означает
+        # разные файлы в зависимости от того, откуда запущен сервер (systemd,
+        # launchd, uvicorn из другого каталога, песочница хостинга) — и
+        # приложение падает на «unable to open database file».
+        self.database_url = _abs_sqlite_url(self.database_url)
 
         # --- cookie / сессии ---
         # __Host- префикс: браузер гарантирует Secure + Path=/ + отсутствие Domain,
