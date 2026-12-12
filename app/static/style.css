@@ -365,7 +365,7 @@ h3 { font-size: 18px; margin: 0; }
   position: relative; overflow: hidden;
   aspect-ratio: 1 / 1;
   border-radius: 22px;
-  background: linear-gradient(135deg, #f8e9d6, #f1d6bb);
+  background: linear-gradient(135deg, #ffe6ee, #ffd1e0);
   box-shadow: var(--shadow-s);
 }
 .product-media img {
@@ -397,7 +397,7 @@ input, select, textarea {
   display: block; width: 100%; margin-top: 6px;
   padding: 11px 14px;
   font: inherit; font-weight: 600; color: var(--ink);
-  background: #fffdf9;
+  background: #fffafb;
   border: 2px solid var(--line);
   border-radius: var(--radius-sm);
   transition: border-color .2s var(--ease), box-shadow .2s var(--ease), background .2s var(--ease);
@@ -464,7 +464,7 @@ form.inline-form select { width: auto; margin: 0; padding: 7px 10px; }
 .order-box {
   display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap;
   margin-top: 26px; padding: 18px;
-  background: linear-gradient(160deg, #fffdf8, #fff5e9);
+  background: linear-gradient(160deg, #fffafb, #fff0f5);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: var(--shadow-s);
