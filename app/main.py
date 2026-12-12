@@ -77,12 +77,22 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> Respon
         message = "Запрос не может быть обработан."
 
     if request.headers.get("accept", "").startswith("application/json"):
-        return Response(
+        response: Response = Response(
             content='{"error": "request_failed"}',
             status_code=exc.status_code,
             media_type="application/json",
         )
-    return render(request, "errors/error.html", status_code=exc.status_code, code=exc.status_code, message=message)
+    else:
+        response = render(
+            request, "errors/error.html", status_code=exc.status_code, code=exc.status_code, message=message
+        )
+
+    # Заголовки из исключения не выбрасываем: без Retry-After клиент не знает,
+    # когда повторять (а 429 без него — половина ответа).
+    for name, value in (exc.headers or {}).items():
+        if name.lower() not in {"content-length", "content-type"}:
+            response.headers[name] = value
+    return response
 
 
 @app.exception_handler(RequestValidationError)

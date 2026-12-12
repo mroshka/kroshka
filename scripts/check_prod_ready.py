@@ -206,11 +206,17 @@ def main() -> int:
     check_database()
 
     print("КРИТИЧНО — без этого не выкладывать:")
-    for item in CRITICAL or ["(нет)"]:
-        print("  ✗", item)
+    if CRITICAL:
+        for item in CRITICAL:
+            print("  ✗", item)
+    else:
+        print("  ✓ критичных проблем нет")
     print("\nЖЕЛАТЕЛЬНО:")
-    for item in WARN or ["(нет)"]:
-        print("  ·", item)
+    if WARN:
+        for item in WARN:
+            print("  ·", item)
+    else:
+        print("  · замечаний нет")
     print("\nВ ПОРЯДКЕ:")
     for item in OK:
         print("  ✓", item)

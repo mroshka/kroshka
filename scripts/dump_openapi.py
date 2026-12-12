@@ -190,15 +190,23 @@ ROUTES: list[Route] = [
         "(10:00…20:30), гостей 1…12. При ошибке возвращается 400 с подсветкой полей, "
         "при успехе — 303 на страницу подтверждения с публичным номером `ST-XXXXXX`.",
         body="BookingForm", redirect=True,
-        extra={"responses": {"400": {"$ref": "#/components/responses/BadRequest"}}},
+        extra={"responses": {
+            "400": {"$ref": "#/components/responses/BadRequest"},
+            "429": {"$ref": "#/components/responses/TooManyRequests"},
+        }},
     ),
     Route("get", "/booking/{public_id}", "shop", "Подтверждение брони",
-          "Показывает бронь по публичному номеру. Номер случайный, а не id — "
-          "перебрать чужие брони нельзя. Неизвестный номер — 404.",
+          "Показывает бронь по публичному номеру. Номер случайный, а не id, "
+          "и просмотр ограничен по IP: без лимита 24 бита номера перебираются "
+          "скриптом за часы, а в брони лежат имя и телефон. Неизвестный номер — 404, "
+          "превышение лимита — 429.",
           page=True,
           params=[{"name": "public_id", "in": "path", "required": True,
                    "schema": {"type": "string", "pattern": "^ST-[0-9A-F]{6}$"}}],
-          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
+          extra={"responses": {
+              "404": {"$ref": "#/components/responses/NotFound"},
+              "429": {"$ref": "#/components/responses/TooManyRequests"},
+          }}),
     # ---------------- аутентификация ----------------
     Route("get", "/register", "auth", "Страница регистрации",
           "Форма регистрации. Роль всегда `user` — получить `admin` через HTTP невозможно.",

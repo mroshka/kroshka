@@ -9,11 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 
-from ..auth import audit, flash
+from ..auth import attempt_key, audit, audit_deny, client_ip, flash
+from ..config import settings
 from ..deps import ContextDep, DbDep, csrf_protect, require_user
 from ..models import Order, OrderItem, Product, Reservation, User
 from ..crypto import encrypt_pii
-from ..security import clean_text
+from ..security import clean_text, record_attempt, throttle_retry_after
 import secrets
 from ..templating import render
 
@@ -21,6 +22,15 @@ router = APIRouter()
 
 MAX_ITEMS_PER_ORDER = 30
 MAX_TOTAL_CENTS = 500_000  # 5 000 Br — верхняя граница, чтобы не «сломать» логику суммой
+
+
+def _too_many(retry: int) -> None:
+    """429 с Retry-After. Текст нейтральный: не подсказываем, где граница."""
+    raise HTTPException(
+        status_code=429,
+        headers={"Retry-After": str(retry)},
+        detail="Слишком много запросов. Попробуйте позже.",
+    )
 
 
 @router.get("/")
@@ -71,6 +81,16 @@ async def create_order(
 ):
     form = await request.form()
     items, err = _parse_items(form)
+
+    # Лимит на заявки: без него один аккаунт с ботом вычерпывает остатки
+    # и топит список заявок в админке. Ключ — по пользователю, а не по IP:
+    # за одним адресом может сидеть общежитие или офис.
+    order_key = attempt_key("order", str(user.id))
+    retry = throttle_retry_after(db, [(order_key, settings.order_max_per_hour)], 60)
+    if retry:
+        audit_deny(db, request, "order.ratelimit", outcome="deny", actor=user, detail=order_key)
+        _too_many(retry)
+
     comment = clean_text(form.get("comment") if isinstance(form.get("comment"), str) else "", 500, allow_newlines=True)
 
     if not items:
@@ -127,6 +147,8 @@ async def create_order(
         product.stock -= qty
 
     audit(db, request, "order.create", actor=user, target=order.public_id, detail=f"total={total}")
+    # Считаем только успешные заявки: отказ по валидации не должен съедать лимит.
+    record_attempt(db, order_key)
     flash(request, f"Заказ {order.public_id} принят. Мы свяжемся с вами.")
     return RedirectResponse("/account", status_code=303)
 
@@ -246,6 +268,14 @@ def booking_page(request: Request, _ctx: ContextDep):
 async def booking_create(request: Request, db: DbDep, _ctx: ContextDep, _csrf: Annotated[None, Depends(csrf_protect)]):
     form = await request.form()
     values = _booking_form_values(form)
+
+    # Форма анонимная, поэтому единственный якорь для лимита — IP.
+    booking_key = attempt_key("booking", client_ip(request))
+    retry = throttle_retry_after(db, [(booking_key, settings.booking_max_per_hour)], 60)
+    if retry:
+        audit_deny(db, request, "booking.ratelimit", outcome="deny", detail=booking_key)
+        _too_many(retry)
+
     data, errors = _validate_booking(values)
 
     if errors:
@@ -277,12 +307,28 @@ async def booking_create(request: Request, db: DbDep, _ctx: ContextDep, _csrf: A
         status="new",
     )
     db.add(reservation)
+    record_attempt(db, booking_key)
     audit(db, request, "reservation.create", target=reservation.public_id, detail=f"{data['date']} {data['time']}")
     return RedirectResponse(f"/booking/{reservation.public_id}", status_code=303)
 
 
 @router.get("/booking/{public_id}")
 def booking_done(public_id: str, request: Request, db: DbDep, _ctx: ContextDep):
+    # Номер брони — единственный «ключ доступа» к чужим персональным данным
+    # (имя, телефон). Он случайный, но перебор без лимита реален: 24 бита
+    # энтропии скрипт проходит за часы. Лимит делает перебор бессмысленным.
+    view_key = attempt_key("bview", client_ip(request))
+    retry = throttle_retry_after(db, [(view_key, settings.booking_view_max_per_10min)], 10)
+    if retry:
+        audit_deny(db, request, "reservation.view_ratelimit", outcome="deny", detail=view_key)
+        _too_many(retry)
+
+    record_attempt(db, view_key)
+    # Коммитим сразу: ниже возможен 404, а get_db на исключении откатывает
+    # сессию — счётчик перебора обнулялся бы на каждом промахе, то есть
+    # лимит работал бы только для угаданных номеров.
+    db.commit()
+
     reservation = db.scalar(select(Reservation).where(Reservation.public_id == public_id))
     if reservation is None:
         raise HTTPException(status_code=404)

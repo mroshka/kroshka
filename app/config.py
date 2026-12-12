@@ -219,6 +219,17 @@ class Settings:
         self.lockout_minutes: int = _int("LOCKOUT_MINUTES", 15)
         self.register_max_per_ip: int = _int("REGISTER_MAX_PER_IP", 5)
 
+        # --- лимиты публичных форм и просмотра брони ---
+        # Заявка требует входа, поэтому считаем по пользователю: иначе один
+        # аккаунт с ботами забивает базу заявками и портит остатки.
+        self.order_max_per_hour: int = _int("ORDER_MAX_PER_HOUR", 10)
+        # Бронь и её просмотр — анонимные, значит считаем по IP.
+        self.booking_max_per_hour: int = _int("BOOKING_MAX_PER_HOUR", 5)
+        # Номер брони случайный (24 бита), но без лимита его можно перебирать:
+        # 16 млн комбинаций для скрипта — это часы, а не годы. Лимит превращает
+        # перебор в бессмысленное занятие, не мешая человеку обновить страницу.
+        self.booking_view_max_per_10min: int = _int("BOOKING_VIEW_MAX_PER_10MIN", 30)
+
         # --- прочее ---
         self.admin_base: str = os.getenv("ADMIN_BASE_PATH", "/admin").rstrip("/") or "/admin"
         raw_hosts = os.getenv("TRUSTED_HOSTS", "").strip()

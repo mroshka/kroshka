@@ -74,9 +74,16 @@ def order(c: httpx.Client, product_id: int, qty: int = 1) -> str:
 
 
 def cleanup() -> int:
-    """Убирает следы прогона: тестовые учётки @bakery.test и их заказы/брони."""
+    """Убирает следы прогона: тестовые учётки, их заказы/брони и счётчики лимитов.
+
+    Счётчики чистим обязательно: прогон создаёт бронь и просматривает её, а
+    лимит на брони — 5 в час с одного IP. Без очистки второй запуск подряд
+    ловил бы 429, и это выглядело бы как поломка скрипта, а не как защита.
+    """
+    from app.auth import attempt_key
     from app.db import SessionLocal
-    from app.models import Order, Product, Reservation, User
+    from app.models import LoginAttempt, Order, Product, Reservation, User
+    from sqlalchemy import delete
 
     removed_users = removed_orders = removed_reservations = 0
     with SessionLocal() as db:
@@ -95,9 +102,15 @@ def cleanup() -> int:
             if (reservation.name_plain or "").strip() == "Тестовый Покупатель":
                 db.delete(reservation)
                 removed_reservations += 1
+
+        # Ключи лимитов, которые мог накопить прогон с этого адреса.
+        for kind in ("booking", "bview", "order", "reg"):
+            for host in ("127.0.0.1", "::1", "testclient"):
+                db.execute(delete(LoginAttempt).where(LoginAttempt.key == attempt_key(kind, host)))
         db.commit()
 
     print(f"удалено: пользователей {removed_users}, заказов {removed_orders}, броней {removed_reservations}")
+    print("счётчики лимитов прогона сброшены")
     return 0
 
 

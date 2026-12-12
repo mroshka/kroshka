@@ -247,3 +247,37 @@ def test_pii_ciphertext_is_bound_to_its_row(client: TestClient, db):
 
     assert decrypt_pii(row.phone, row.public_id) == "+375257777777"
     assert decrypt_pii(row.phone, "ST-FFFFFF") == ""
+
+
+# ---------------------------------------------------------------------------
+# Лимиты: форма анонимная, значит единственный якорь — IP
+# ---------------------------------------------------------------------------
+def test_booking_post_is_rate_limited(client: TestClient):
+    """Шестая бронь с одного адреса за час отклоняется с 429.
+
+    Без лимита форма превращается в способ забить базу мусором и занять
+    все слоты: ни капчи, ни входа здесь нет.
+    """
+    for i in range(5):
+        response = client.post(
+            "/booking", data=_payload(_csrf(client)), follow_redirects=False
+        )
+        assert response.status_code == 303, f"бронь №{i + 1}: {response.status_code}"
+
+    blocked = client.post("/booking", data=_payload(_csrf(client)), follow_redirects=False)
+    assert blocked.status_code == 429
+    assert "Retry-After" in blocked.headers
+
+
+def test_booking_view_is_rate_limited(client: TestClient):
+    """Перебор номеров броней упирается в лимит, а не в 16 млн комбинаций.
+
+    Номер брони — единственный ключ к чужим имени и телефону. Пока лимита нет,
+    скрипт может пройти пространство 24 бита и собрать базу гостей.
+    """
+    codes = []
+    for i in range(31):
+        code = client.get(f"/booking/ST-00000{i:02X}").status_code
+        codes.append(code)
+    assert codes[:30] == [404] * 30, codes
+    assert codes[30] == 429, f"перебор не остановлен: {codes[-1]}"

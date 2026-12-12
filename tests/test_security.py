@@ -761,3 +761,113 @@ def test_order_comment_is_encrypted(client):
         assert order is not None
         assert order.comment.startswith("p1.")
         assert order.comment_plain == "звонить на +375291112233"
+
+
+# ---------------------------------------------------------------------------
+# 8. Утечки в ответах: DTO и шаблоны
+# ---------------------------------------------------------------------------
+# Смысл: даже с верной авторизацией страница не должна показывать то, что
+# ей знать не положено. Классические утечки — сериализация модели целиком
+# (`return user.__dict__`) и `{{ user }}` в шаблоне. Проверяем по маркерам,
+# которые в HTML/JSON не имеют причин появляться.
+SECRET_MARKERS = (
+    "password_hash",
+    "$argon2",       # префикс хеша пароля и резервных кодов
+    "totp_secret",
+    "totp_last_step",
+    "code_hash",
+    "token_hash",
+    "email_hash",
+    "p1.",           # префикс шифротекста PII: в ответах ему делать нечего
+)
+
+
+def test_account_page_leaks_nothing(client):
+    make_user("clean@bakery.test")
+    login(client, "clean@bakery.test", USER_PASSWORD)
+    html = client.get("/account").text
+    for marker in SECRET_MARKERS:
+        assert marker not in html, f"в кабинете найдено «{marker}»"
+
+
+def test_admin_pages_leak_no_credentials(client):
+    """Админ видит пользователей, но не их хеши, секреты 2FA и токены."""
+    make_admin()
+    make_user("target@bakery.test")
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    for path in ("/admin/", "/admin/users", "/admin/orders", "/admin/audit"):
+        html = client.get(path).text
+        for marker in SECRET_MARKERS:
+            assert marker not in html, f"на {path} найдено «{marker}»"
+
+
+def test_api_returns_only_documented_fields(client):
+    """Проекция ответа фиксирована: лишние поля не «просачиваются» из модели."""
+    make_product(slug="proekciya", name="Проекция", price_cents=500)
+    item = client.get("/api/v1/products").json()["items"][0]
+    assert set(item) == {
+        "slug",
+        "name",
+        "description",
+        "price_cents",
+        "price_byn",
+        "currency",
+        "stock",
+        "in_stock",
+        "image_url",
+    }
+
+
+def test_error_pages_do_not_leak_internals(client):
+    """Ни stack trace, ни путей, ни имён библиотек в ответах об ошибке."""
+    for path in ("/no-such-page", "/admin/orders/999999", "/api/v1/products/no-such-slug"):
+        body = client.get(path).text
+        for marker in ("Traceback", "sqlalchemy", "/Users/", "site-packages", "FastAPI"):
+            assert marker not in body, f"{path}: в ответе найдено «{marker}»"
+
+
+def test_backup_codes_shown_once_without_hashes(client):
+    """Страница резервных кодов показывает сами коды, но не их хеши."""
+    make_user("codes@bakery.test")
+    login(client, "codes@bakery.test", USER_PASSWORD)
+    from app import twofa
+    from app.db import SessionLocal
+
+    with SessionLocal() as session:
+        user = find_user_by_email(session, "codes@bakery.test")
+        codes = twofa.new_backup_codes(2)
+        from app.models import BackupCode
+
+        session.add(BackupCode(user_id=user.id, code_hash=twofa.backup_code_hash(codes[0])))
+        session.commit()
+
+    page = client.get("/account/2fa/setup").text
+    assert "$argon2" not in page
+    assert codes[0] not in page, "старый резервный код не должен показываться повторно"
+
+
+# ---------------------------------------------------------------------------
+# 9. Лимит на создание заявок
+# ---------------------------------------------------------------------------
+def test_orders_are_rate_limited_per_user(client):
+    """Один аккаунт не может вычерпать остатки: 11-я заявка за час — 429.
+
+    Ключ считается по пользователю, а не по IP: за одним адресом может сидеть
+    офис или общежитие, и честные люди не должны страдать из-за соседа.
+    """
+    product_id = make_product(slug="limit", name="Лимит", price_cents=100, stock=500)
+    make_user("spammer@bakery.test")
+    login(client, "spammer@bakery.test", USER_PASSWORD)
+
+    codes = []
+    for _ in range(11):
+        token = CSRF_RE.search(client.get("/").text).group(1)
+        codes.append(
+            client.post(
+                "/orders",
+                data={f"qty_{product_id}": "1", "csrf_token": token},
+                follow_redirects=False,
+            ).status_code
+        )
+    assert codes[:10] == [303] * 10, codes
+    assert codes[10] == 429, f"лимит не сработал: {codes[-1]}"
