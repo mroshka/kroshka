@@ -140,3 +140,27 @@ def test_spec_has_server_and_description(spec: dict[str, Any]) -> None:
     assert spec["info"]["description"].strip()
     assert spec["servers"], "нужен хотя бы один server — иначе Swagger не знает адрес"
     assert spec["servers"][0]["url"].startswith("http")
+
+
+def test_committed_files_match_generator() -> None:
+    """Файлы в репозитории совпадают с тем, что генерирует код.
+
+    Проверка набора путей (выше) ловит только новые/удалённые маршруты.
+    А вот изменение описания, кода ответа или ограничений поля так не поймать:
+    спецификация осталась бы с устаревшим текстом. Здесь сравниваем результат
+    генератора с файлом целиком — расхождение означает, что файл забыли
+    перегенерировать.
+    """
+    from scripts.dump_openapi import OUT_JSON, OUT_YAML, _yaml_dump, build_spec
+
+    generated = build_spec()
+    # Через JSON: в структуре есть кортежи (`enum`), в файле они уже списки.
+    # Сравнивать надо то, что реально записано, а не питоновские типы.
+    normalized = json.loads(json.dumps(generated))
+    on_disk = json.loads(OUT_JSON.read_text(encoding="utf-8"))
+    assert on_disk == normalized, (
+        "openapi.json устарел: перегенерируйте `python -m scripts.dump_openapi`"
+    )
+    assert OUT_YAML.read_text(encoding="utf-8") == _yaml_dump(generated), (
+        "openapi.yaml устарел: перегенерируйте `python -m scripts.dump_openapi`"
+    )

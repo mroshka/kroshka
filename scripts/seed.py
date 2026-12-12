@@ -55,6 +55,61 @@ LEGACY_SLUGS = (
 )
 
 
+def upsert_admin(db, email: str, password: str) -> User:
+    """Создаёт админа или обновляет существующего: роль, активность, пароль.
+
+    Вынесено из `main`, чтобы этим пользовался и `scripts.demo_setup`
+    (демо-стенд одной командой), и не приходилось дублировать логику.
+    """
+    user = find_user_by_email(db, email)
+    if user is None:
+        user = User.build(
+            email=email,
+            password_hash=hash_password(password),
+            display_name="Администратор",
+            role="admin",
+            is_active=True,
+        )
+        db.add(user)
+        print(f"создан админ {email}")
+        return user
+
+    user.role = "admin"
+    user.is_active = True
+    user.password_hash = hash_password(password)
+    # Блокировка могла остаться от чужого перебора — иначе «свежий» пароль
+    # не поможет, а причина будет непонятна.
+    user.failed_logins = 0
+    user.locked_until = None
+    print(f"обновлён админ {email} (роль admin, пароль переустановлен)")
+    return user
+
+
+def upsert_menu(db) -> None:
+    """Меню: новые позиции добавляет, старые обновляет, прежние прячет.
+
+    Склад не трогаем: повторный запуск не должен «наполнять» остатки заново.
+    """
+    for slug in LEGACY_SLUGS:
+        old = db.scalar(select(Product).where(Product.slug == slug))
+        if old is not None and old.is_active:
+            old.is_active = False
+            print(f"снят с витрины: {old.name}")
+
+    for slug, name, desc, price, stock in DEMO_PRODUCTS:
+        exists = db.scalar(select(Product).where(Product.slug == slug))
+        if exists is None:
+            db.add(
+                Product(slug=slug, name=name, description=desc, price_cents=price, stock=stock, is_active=True)
+            )
+        else:
+            # Меню могло поменяться: обновляем текст и цену, склад не трогаем.
+            exists.name = name
+            exists.description = desc
+            exists.price_cents = price
+            exists.is_active = True
+
+
 def main() -> int:
     init_db()
     email = normalize_email(os.getenv("ADMIN_EMAIL", "admin@bakery.local"))
@@ -72,41 +127,8 @@ def main() -> int:
         return 2
 
     with SessionLocal() as db:
-        user = find_user_by_email(db, email)
-        if user is None:
-            user = User.build(
-                email=email,
-                password_hash=hash_password(password),
-                display_name="Администратор",
-                role="admin",
-                is_active=True,
-            )
-            db.add(user)
-            print(f"создан админ {email}")
-        else:
-            user.role = "admin"
-            user.is_active = True
-            user.password_hash = hash_password(password)
-            print(f"обновлён админ {email} (роль admin, пароль переустановлен)")
-
-        for slug in LEGACY_SLUGS:
-            old = db.scalar(select(Product).where(Product.slug == slug))
-            if old is not None and old.is_active:
-                old.is_active = False
-                print(f"снят с витрины: {old.name}")
-
-        for slug, name, desc, price, stock in DEMO_PRODUCTS:
-            exists = db.scalar(select(Product).where(Product.slug == slug))
-            if exists is None:
-                db.add(
-                    Product(slug=slug, name=name, description=desc, price_cents=price, stock=stock, is_active=True)
-                )
-            else:
-                # Меню могло поменяться: обновляем текст и цену, склад не трогаем.
-                exists.name = name
-                exists.description = desc
-                exists.price_cents = price
-                exists.is_active = True
+        upsert_admin(db, email, password)
+        upsert_menu(db)
         db.commit()
         print("меню готово")
     return 0

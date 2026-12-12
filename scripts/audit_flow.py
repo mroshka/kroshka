@@ -193,8 +193,13 @@ def main() -> int:
     check("админ видит бронь", "ST-" in admin.get("/admin/reservations").text)
 
     print("\n== Админ меняет данные ==")
+    from scripts._demo_login import admin_credentials
+
     page = admin.get("/admin/confirm").text
-    sudo = admin.post("/admin/confirm", data={"csrf_token": csrf(page), "password": "Kroshka-ffc38d41a9"})
+    sudo = admin.post(
+        "/admin/confirm",
+        data={"csrf_token": csrf(page), "password": admin_credentials()[1]},
+    )
     check("подтверждение пароля (sudo)", sudo.status_code == 303, str(sudo.status_code))
 
     page = admin.get("/admin/orders").text

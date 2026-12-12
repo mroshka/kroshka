@@ -164,7 +164,10 @@ def check_database() -> None:
     from app import passkeys
     from app.security import verify_password
 
-    demo_passwords = ["Kroshka-ffc38d41a9"]
+    # Пароли, которые опубликованы в документации (README, demo_setup) и потому
+    # заведомо не годятся для боевого сайта. Своих реальных паролей здесь нет:
+    # они читаются из файла доступов ниже.
+    demo_passwords = ["Kroshka-Demo-2026"]
     access = BASE / "ДОСТУП-АДМИНА.txt"
     if access.exists():
         match = re.search(r"пароль:\s*(\S+)", access.read_text(encoding="utf-8"))

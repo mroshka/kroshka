@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 from pathlib import Path
@@ -21,9 +22,41 @@ UA = (
 )
 ROOT = Path(__file__).resolve().parent.parent
 SECRET_FILE = ROOT / "2fa-секрет.txt"
+CREDENTIALS_FILE = ROOT / "ДОСТУП-АДМИНА.txt"
 
-ADMIN_EMAIL = "admin@bakery.local"
-ADMIN_PASSWORD = "Kroshka-ffc38d41a9"
+DEFAULT_ADMIN_EMAIL = "admin@bakery.local"
+
+
+def _from_credentials_file() -> tuple[str, str]:
+    """E-mail и пароль из `ДОСТУП-АДМИНА.txt`, если файл есть.
+
+    Пароля в коде нет намеренно: раньше он был зашит строкой, то есть лежал
+    в репозитории открытым текстом и переживал смену пароля. Файл создаётся
+    `setup.sh`/`scripts.demo_setup` с правами 600 и в git не попадает.
+    """
+    if not CREDENTIALS_FILE.exists():
+        return "", ""
+    text = CREDENTIALS_FILE.read_text(encoding="utf-8")
+    email = re.search(r"e-mail:\s*(\S+)", text)
+    password = re.search(r"пароль:\s*(\S+)", text)
+    return (email.group(1) if email else "", password.group(1) if password else "")
+
+
+def admin_credentials() -> tuple[str, str]:
+    """Порядок: переменные окружения → файл доступов → понятная ошибка.
+
+    Ошибка вместо «молча дефолтный пароль»: скрипт аудита, который логинится
+    неизвестно под кем, хуже, чем скрипт, который честно остановился.
+    """
+    file_email, file_password = _from_credentials_file()
+    email = os.getenv("ADMIN_EMAIL", "").strip() or file_email or DEFAULT_ADMIN_EMAIL
+    password = os.getenv("ADMIN_PASSWORD", "").strip() or file_password
+    if not password:
+        raise RuntimeError(
+            "нет пароля админа: задайте ADMIN_PASSWORD или создайте ДОСТУП-АДМИНА.txt "
+            "(./setup.sh либо python -m scripts.demo_setup)"
+        )
+    return email, password
 
 
 def csrf(html: str) -> str:
@@ -51,11 +84,12 @@ def login_admin(c: httpx.Client | None = None, attempts: int = 3) -> httpx.Clien
     """Возвращает клиент с админской сессией. Ждёт новое окно TOTP при повторе."""
     client_ = c or client()
     secret = admin_secret()
+    email, password = admin_credentials()
 
     step1 = client_.post(
         "/login",
         data={"csrf_token": csrf(client_.get("/login").text),
-              "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+              "email": email, "password": password},
     )
     if step1.status_code != 303:
         raise RuntimeError(f"пароль админа не принят: {step1.status_code}")

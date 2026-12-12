@@ -59,6 +59,7 @@ PLACEHOLDER_MARKERS = (
     "change_me",
     "changeme",
     "change-me",
+    "change-me".upper(),
     "example",
     "placeholder",
     "your-",
@@ -76,6 +77,18 @@ PLACEHOLDER_MARKERS = (
     "token_urlsafe",
 )
 
+# Имена файлов, которые по определению содержат учётные данные.
+# Их проверяем не по содержимому, а по факту попадания в индекс git:
+# локально такие файлы жить должны (иначе некуда положить пароль),
+# а в репозитории — нет.
+CREDENTIAL_NAME_PATTERNS = (
+    re.compile(r"^2fa-секрет", re.IGNORECASE),
+    re.compile(r"^ДОСТУП-", re.IGNORECASE),
+    re.compile(r"^(credentials?|secrets?)[._-]", re.IGNORECASE),
+    re.compile(r"[._-](credentials?|secrets?)\.(txt|json|ya?ml|ini|cfg|env)$", re.IGNORECASE),
+    re.compile(r"\.(db|sqlite3?|key|pem|p12|pfx)$", re.IGNORECASE),
+)
+
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("приватный ключ", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
     ("ключ AWS", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
@@ -83,13 +96,29 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("токен GitHub", re.compile(r"\bghp_[A-Za-z0-9]{30,}\b")),
     ("токен Telegram", re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b")),
     (
+        # \b здесь не работает: в ADMIN_PASSWORD перед PASSWORD стоит «_»,
+        # а это \w, то есть границы слова нет. Именно из-за этого раньше
+        # пропускалось присвоение вида ADMIN_PASSWORD = "...".
         "пароль/ключ в коде",
         re.compile(
             r"""(?ix)
-            \b(api[_-]?key|secret[_-]?key|secret|access[_-]?token|auth[_-]?token|
-               password|passwd|db[_-]?password)\b
+            [\w]*(?:api[_-]?key|secret|access[_-]?token|auth[_-]?token|
+                  password|passwd|db[_-]?password)[\w]*
             \s*[:=]\s*
             ["']([^"'\n]{12,})["']
+            """
+        ),
+    ),
+    (
+        # Русские подписи в файлах доступов: «пароль: …», «секрет: …».
+        # Раньше сканер их не видел и пропустил файл с паролем и TOTP-секретом.
+        # Хвост (?![A-Za-z0-9_\-=]) отсекает ложное срабатывание на подсказку
+        # «пароль: ADMIN_PASSWORD='...'», где вместо значения стоит имя переменной.
+        "пароль/секрет (рус.) в коде",
+        re.compile(
+            r"""(?ix)
+            (?:пароль|секрет|токен|ключ)\s*[:=]\s*
+            ([A-Za-z0-9+/_\-]{12,})(?![A-Za-z0-9_\-=])
             """
         ),
     ),
@@ -115,6 +144,30 @@ def tracked_by_git(path: Path) -> bool | None:
     if "not a git repository" in (result.stderr or "").lower():
         return None
     return False
+
+
+def git_tracked_files() -> list[str] | None:
+    """Все пути из индекса git. None — git недоступен или это не репозиторий."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z"],
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, ValueError):
+        return None
+    if result.returncode != 0:
+        return None
+    return [item for item in result.stdout.split("\0") if item]
+
+
+def credential_like(name: str) -> bool:
+    """Файл с учётными данными по имени (не по содержимому).
+
+    Пароли, TOTP-секреты и дампы базы определяются именно именем: содержимое
+    у них разное, а роль одна — их нельзя коммитить.
+    """
+    return any(pattern.search(name) for pattern in CREDENTIAL_NAME_PATTERNS)
 
 
 def iter_files(include_env: bool):
@@ -178,14 +231,31 @@ def main() -> int:
     for path in iter_files(include_env=args.all):
         if path.name in ALLOWLIST_NAMES:
             continue
+        # Файлы с учётными данными проверяются по имени и по индексу git,
+        # а не по содержимому: локально они обязаны существовать.
+        if credential_like(path.name):
+            continue
         for number, label, snippet in scan_file(path):
             problems.append(f"{path.relative_to(ROOT)}:{number}: {label} → {snippet}")
+
+    # Файлы с паролями и ключами не должны попадать в индекс git вовсе.
+    # Проверяем индекс, а не диск: файл мог быть удалён с диска, но остаться
+    # в репозитории — тогда утечка уже произошла.
+    tracked = git_tracked_files()
+    if tracked is not None:
+        for item in tracked:
+            name = Path(item).name
+            if item in {".env"} or credential_like(name):
+                problems.append(
+                    f"{item}: файл с учётными данными в индексе git — "
+                    "уберите из индекса (git rm --cached) и смените секреты"
+                )
 
     # .env в индексе git — это утечка всех ключей сразу.
     env_path = ROOT / ".env"
     if env_path.exists():
-        tracked = tracked_by_git(env_path)
-        if tracked:
+        env_tracked = tracked_by_git(env_path)
+        if env_tracked and not any(p.startswith(".env:") for p in problems):
             problems.append(".env: файл в индексе git — удалите из индекса и смените все ключи")
 
     if problems:

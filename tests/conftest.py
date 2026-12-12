@@ -56,9 +56,11 @@ from app.security import hash_password  # noqa: E402
 
 CSRF_RE = re.compile(r'name="csrf_token" value="([^"]+)"')
 
+# Пароли тестовых фикстур, не секреты: база тестов живёт в памяти и умирает
+# вместе с прогоном. Помечены явно, чтобы сканер секретов не давал ложных тревог.
 ADMIN_EMAIL = "admin@bakery.test"
-ADMIN_PASSWORD = "Admin-Str0ng-Passphrase-42"
-USER_PASSWORD = "User-Str0ng-Passphrase-42"
+ADMIN_PASSWORD = "Admin-Str0ng-Passphrase-42"  # noqa: secret
+USER_PASSWORD = "User-Str0ng-Passphrase-42"  # noqa: secret
 
 
 @pytest.fixture(scope="session")
