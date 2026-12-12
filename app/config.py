@@ -89,7 +89,7 @@ class Settings:
 
         # --- второй фактор ---
         self.require_admin_2fa: bool = _bool("REQUIRE_ADMIN_2FA", False)
-        self.totp_issuer: str = os.getenv("TOTP_ISSUER", "Пекарня Крошка")
+        self.totp_issuer: str = os.getenv("TOTP_ISSUER", "Сдобушка")
         # Полусессия pending_2fa живёт недолго: 5 минут по умолчанию.
         self.totp_pending_minutes: int = _int("TOTP_PENDING_MINUTES", 5)
         self.totp_max_attempts: int = _int("TOTP_MAX_ATTEMPTS", 5)

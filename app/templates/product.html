@@ -14,7 +14,7 @@
   </div>
 
   <div class="product-info">
-    <p class="hero-kicker dark">Пекарня «Крошка»</p>
+    <p class="hero-kicker dark">{{ section_title(product.slug) }}</p>
     <h1>{{ product.name }}</h1>
     <p class="price big">{{ money(product.price_cents) }}<small>Br</small></p>
     <p class="product-text">{{ product.description }}</p>

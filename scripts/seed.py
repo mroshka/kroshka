@@ -21,14 +21,37 @@ from app.models import Product, User  # noqa: E402
 from app.security import hash_password, normalize_email, password_problems, valid_email  # noqa: E402
 
 DEMO_PRODUCTS = [
-    # цены в копейках, ориентированы на белорусский рынок
-    ("hleb-borodinskiy", "Хлеб бородинский", "Ржаной, на закваске, с кориандром. 700 г.", 245, 40),
-    ("baget-fransuzskiy", "Багет французский", "Хрустящая корочка, нежная середина. 250 г.", 195, 60),
-    ("kruassan-slivochnyy", "Круассан сливочный", "32 слоя, французское масло. 90 г.", 320, 30),
-    ("pirog-vishnya", "Пирог с вишней", "Песочное тесто, вишня без косточки. 900 г.", 1490, 10),
-    ("vatrushka-tvorog", "Ватрушка с творогом", "Дрожжевое тесто, нежный творог. 120 г.", 215, 50),
-    ("ekler-shokolad", "Эклер шоколадный", "Заварное тесто, ганаш. 75 г.", 360, 25),
+    # Меню кофейни-пекарни «Сдобушка». Цены в копейках, ориентированы на
+    # белорусский рынок. Порядок задаёт вид витрины внутри раздела
+    # (разделы — в app/templating.py: PRODUCT_SECTIONS).
+    #
+    # сдоба
+    ("sdobnaya-shokolad", "Сдобная булочка с шоколадом", "Мягкое дрожжевое тесто, кусочки тёмного шоколада. 110 г.", 320, 40),
+    ("plushka-tvorog", "Плюшка с творогом", "Завиток из сдобы, в середине нежный творожный крем. 130 г.", 360, 36),
+    ("bulochka-mak", "Булочка с маком", "Маковая спираль и сахарная корочка. 120 г.", 340, 30),
+    ("sloenaya-bulochka", "Слоёная булочка", "Тонкие слои, карамельная корочка, сахарная пудра. 95 г.", 390, 24),
+    ("sinnabon-koritsa", "Синнабон с корицей", "Большой завиток с корицей и белой глазурью. 160 г.", 420, 28),
+    ("plushka-chernika", "Плюшка с черникой", "Черника внутри спирали, немного сахара сверху. 140 г.", 460, 18),
+    # торты и пироги
+    ("pirog-griby", "Пирог с грибами и сливками", "Шампиньоны, сливочный соус, зелень. 750 г.", 740, 8),
+    ("medovik", "Медовик", "Восемь тонких коржей и сметанный крем. Кусок 150 г.", 580, 20),
+    ("tort-orehovyy", "Торт с ореховой крошкой", "Светлый бисквит, крем, обсыпка из грецкого ореха. Кусок 140 г.", 640, 16),
+    # напитки
+    ("kofe-kapuchino", "Капучино", "Двойной эспрессо и молочная пенка. 250 мл.", 420, 99),
+    ("kofe-latte", "Латте", "Мягкий кофе с молоком, без сахара. 350 мл.", 480, 99),
+    ("kakao", "Какао с маршмеллоу", "На молоке, с маршмеллоу сверху. 300 мл.", 440, 60),
 ]
+
+# Товары прошлых версий меню: не удаляем (на них ссылаются старые заказы),
+# а прячем с витрины.
+LEGACY_SLUGS = (
+    "hleb-borodinskiy",
+    "baget-fransuzskiy",
+    "kruassan-slivochnyy",
+    "pirog-vishnya",
+    "vatrushka-tvorog",
+    "ekler-shokolad",
+)
 
 
 def main() -> int:
@@ -65,12 +88,24 @@ def main() -> int:
             user.password_hash = hash_password(password)
             print(f"обновлён админ {email} (роль admin, пароль переустановлен)")
 
+        for slug in LEGACY_SLUGS:
+            old = db.scalar(select(Product).where(Product.slug == slug))
+            if old is not None and old.is_active:
+                old.is_active = False
+                print(f"снят с витрины: {old.name}")
+
         for slug, name, desc, price, stock in DEMO_PRODUCTS:
             exists = db.scalar(select(Product).where(Product.slug == slug))
             if exists is None:
                 db.add(
                     Product(slug=slug, name=name, description=desc, price_cents=price, stock=stock, is_active=True)
                 )
+            else:
+                # Меню могло поменяться: обновляем текст и цену, склад не трогаем.
+                exists.name = name
+                exists.description = desc
+                exists.price_cents = price
+                exists.is_active = True
         db.commit()
         print("меню готово")
     return 0

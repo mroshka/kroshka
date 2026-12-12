@@ -9,7 +9,16 @@
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="/">{{ site_name }}</a>
+  <a class="brand" href="/" aria-label="{{ site_name }} — на главную">
+    <span class="brand-badge">
+      <svg class="brand-cup" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="M6 8h9v5.2A4.8 4.8 0 0 1 10.2 18H9.8A4.8 4.8 0 0 1 5 13.2V8h1Zm9 1.4v3.4h.9a1.9 1.9 0 0 0 0-3.8H15Z" fill="currentColor"/>
+        <path d="M4 20h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M8.4 5.6c.6-.7.6-1.5 0-2.2M11.6 5.6c.6-.7.6-1.5 0-2.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none" opacity=".8"/>
+      </svg>
+      <span class="brand-name">Сдобушка</span>
+    </span>
+  </a>
   <nav>
     <a href="/">Меню</a>
     {% if user %}
@@ -32,7 +41,7 @@
 </main>
 
 <footer>
-  <span>Учебный проект. Защищённая пекарня.</span>
+  <span>Сдобушка · кофейня-пекарня, Минск · учебный проект</span>
   {% if request_id %}<span class="muted">rid: {{ request_id[:8] }}</span>{% endif %}
 </footer>
 </body>

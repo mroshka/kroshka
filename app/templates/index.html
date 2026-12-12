@@ -5,9 +5,9 @@
   <img class="hero-img" src="/static/img/hero.jpg" alt="" fetchpriority="high" width="1600" height="1066">
   <div class="hero-veil"></div>
   <div class="hero-inner">
-    <p class="hero-kicker">Печём с 6 утра · Минск</p>
-    <h1>Хлеб, который<br>пахнет домом</h1>
-    <p class="hero-sub">Закваска, французское масло и вишня без косточки. Закажите к нужному времени — заберёте тёплым.</p>
+    <p class="hero-kicker">Печём с 7 утра · Минск</p>
+    <h1>Сдоба, которую<br>едят тёплой</h1>
+    <p class="hero-sub">Синнабоны с корицей, плюшки с творогом, медовик. Противень достаём каждые два часа — закажите к нужному времени и заберите горячим.</p>
   </div>
 </section>
 
@@ -17,47 +17,54 @@
 </div>
 {% endif %}
 
-<h2 class="section-title">Свежее сегодня</h2>
-
 <form method="post" action="/orders" class="menu-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
-  <div class="grid">
-    {% for p in products %}
-      {% set img = product_image(p.slug) %}
-      <article class="card">
-        <a class="card-media" href="/product/{{ p.slug }}" tabindex="-1" aria-hidden="true">
-          {% if img %}
-            <img src="{{ img }}" alt="{{ p.name }}" loading="lazy" width="900" height="900">
-          {% else %}
-            <span class="card-ph">{{ p.name[:1] }}</span>
-          {% endif %}
-          {% if p.stock <= 0 %}<span class="ribbon">нет в наличии</span>{% endif %}
-        </a>
+  {% for key, title, note, items in group_products(products) %}
+    <section class="menu-section" id="{{ key }}">
+      <div class="section-head">
+        <h2 class="section-title">{{ title }}</h2>
+        <p class="section-note">{{ note }}</p>
+      </div>
 
-        <div class="card-body">
-          <div class="card-head">
-            <h3><a href="/product/{{ p.slug }}">{{ p.name }}</a></h3>
-            <span class="price">{{ money(p.price_cents) }}<small>Br</small></span>
-          </div>
-          <p class="card-text">{{ p.description }}</p>
+      <div class="grid">
+        {% for p in items %}
+          {% set img = product_image(p.slug) %}
+          <article class="card">
+            <a class="card-media" href="/product/{{ p.slug }}" tabindex="-1" aria-hidden="true">
+              {% if img %}
+                <img src="{{ img }}" alt="{{ p.name }}" loading="lazy" width="900" height="900">
+              {% else %}
+                <span class="card-ph">{{ p.name[:1] }}</span>
+              {% endif %}
+              {% if p.stock <= 0 %}<span class="ribbon">нет в наличии</span>{% endif %}
+            </a>
 
-          <div class="card-foot">
-            <label class="qty">
-              <span>Кол-во</span>
-              <input type="number" name="qty_{{ p.id }}" min="0" max="99" step="1" value="0"
-                     {% if p.stock <= 0 %}disabled{% endif %}>
-            </label>
-            <span class="stock {% if p.stock <= 0 %}out{% endif %}">
-              {% if p.stock > 0 %}в наличии: {{ p.stock }}{% else %}нет в наличии{% endif %}
-            </span>
-          </div>
-        </div>
-      </article>
-    {% else %}
-      <p>Пока ничего не выставлено.</p>
-    {% endfor %}
-  </div>
+            <div class="card-body">
+              <div class="card-head">
+                <h3><a href="/product/{{ p.slug }}">{{ p.name }}</a></h3>
+                <span class="price">{{ money(p.price_cents) }}<small>Br</small></span>
+              </div>
+              <p class="card-text">{{ p.description }}</p>
+
+              <div class="card-foot">
+                <label class="qty">
+                  <span>Кол-во</span>
+                  <input type="number" name="qty_{{ p.id }}" min="0" max="99" step="1" value="0"
+                         {% if p.stock <= 0 %}disabled{% endif %}>
+                </label>
+                <span class="stock {% if p.stock <= 0 %}out{% endif %}">
+                  {% if p.stock > 0 %}в наличии: {{ p.stock }}{% else %}нет в наличии{% endif %}
+                </span>
+              </div>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    </section>
+  {% else %}
+    <p>Пока ничего не выставлено.</p>
+  {% endfor %}
 
   {% if products %}
     <div class="order-box">

@@ -33,6 +33,57 @@ STATUS_LABELS = {
 
 IMG_DIR = APP_DIR / "static" / "img"
 
+SITE_NAME = "Сдобушка"
+
+# Разделы витрины. Ключ — slug товара, значение — раздел. Товара нет в словаре
+# (например, его добавили через админку) — попадёт в «Сдобу», это безопасный
+# дефолт. Так витрина группируется без изменения схемы БД и без миграций.
+PRODUCT_SECTIONS: dict[str, str] = {
+    "sdobnaya-shokolad": "sdoba",
+    "plushka-tvorog": "sdoba",
+    "bulochka-mak": "sdoba",
+    "sloenaya-bulochka": "sdoba",
+    "sinnabon-koritsa": "sdoba",
+    "plushka-chernika": "sdoba",
+    "pirog-griby": "torty",
+    "medovik": "torty",
+    "tort-orehovyy": "torty",
+    "kofe-kapuchino": "napitki",
+    "kofe-latte": "napitki",
+    "kakao": "napitki",
+}
+
+# Порядок разделов на главной: ключ, заголовок, подпись под заголовком.
+SECTION_ORDER: list[tuple[str, str, str]] = [
+    ("sdoba", "Сдоба из печи", "Достаём противень каждые два часа — с 7 утра до закрытия."),
+    ("torty", "Торты и пироги", "Режем по куску. Целиком — под заказ за день."),
+    ("napitki", "Напитки", "Кофе на зерне местной обжарки, молоко на выбор."),
+]
+
+
+def group_products(products: list) -> list[tuple[str, str, str, list]]:
+    """Разложить товары по разделам, сохранив порядок внутри раздела.
+
+    Пустые разделы не возвращаются: заголовок без товаров выглядит как поломка.
+    """
+    buckets: dict[str, list] = {key: [] for key, _, _ in SECTION_ORDER}
+    for p in products:
+        buckets[PRODUCT_SECTIONS.get(getattr(p, "slug", ""), "sdoba")].append(p)
+    return [
+        (key, title, note, buckets[key])
+        for key, title, note in SECTION_ORDER
+        if buckets[key]
+    ]
+
+
+def section_title(slug: str) -> str:
+    """Название раздела для страницы товара (надзаголовок над названием)."""
+    key = PRODUCT_SECTIONS.get(slug or "", "sdoba")
+    for section_key, title, _note in SECTION_ORDER:
+        if section_key == key:
+            return title
+    return SECTION_ORDER[0][1]
+
 
 def product_image(slug: str) -> str | None:
     """Картинка товара по slug. Если файла нет — шаблон покажет заглушку."""
@@ -47,10 +98,12 @@ templates.env.autoescape = True  # по умолчанию и так True, фи�
 templates.env.globals.update(
     money=_money,
     product_image=product_image,
+    group_products=group_products,
+    section_title=section_title,
     status_labels=STATUS_LABELS,
     statuses=ORDER_STATUSES,
     admin_base=settings.admin_base,
-    site_name="Пекарня «Крошка»",
+    site_name=SITE_NAME,
 )
 
 

@@ -597,7 +597,7 @@ def build_spec() -> dict[str, Any]:
     return {
         "openapi": "3.1.0",
         "info": {
-            "title": "Пекарня «Крошка» — API",
+            "title": "Сдобушка — API",
             "version": "1.0.0",
             "description": DESCRIPTION,
             "license": {"name": "Учебный проект"},
