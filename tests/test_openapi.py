@@ -92,18 +92,31 @@ def test_all_refs_resolve(spec: dict[str, Any]) -> None:
 
 
 def test_every_post_documents_csrf(spec: dict[str, Any]) -> None:
-    """Все изменяющие операции обязаны требовать csrf_token."""
+    """Все изменяющие операции обязаны требовать csrf_token.
+
+    Формы присылают его полем `csrf_token`, JSON-эндпоинты (passkeys) —
+    заголовком `X-CSRF-Token`: fetch не умеет «поле формы». Проверяем, что
+    в спецификации есть хотя бы один из двух вариантов, иначе она врёт.
+    """
     problems: list[str] = []
     for path, operations in spec["paths"].items():
         post = operations.get("post")
         if post is None:
             continue
+        headers = {
+            p.get("name", "").lower()
+            for p in post.get("parameters", [])
+            if p.get("in") == "header"
+        }
         body = post.get("requestBody", {}).get("content", {})
         form = body.get("application/x-www-form-urlencoded", {}).get("schema", {})
         ref = form.get("$ref", "")
         schema = spec["components"]["schemas"].get(ref.rsplit("/", 1)[-1], {})
-        if "csrf_token" not in schema.get("properties", {}):
-            problems.append(f"{path}: нет csrf_token в схеме тела")
+        if "csrf_token" in schema.get("properties", {}):
+            continue
+        if "x-csrf-token" in headers:
+            continue
+        problems.append(f"{path}: нет ни csrf_token в теле, ни заголовка X-CSRF-Token")
     assert not problems, problems
 
 

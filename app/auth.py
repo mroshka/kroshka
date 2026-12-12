@@ -103,15 +103,13 @@ def audit_deny(
 
 
 def client_ip(request: Request) -> str:
-    """IP клиента. За обратным прокси берём X-Forwarded-For, но только ПЕРВЫЙ адрес.
+    """IP клиента. Логика живёт в app/netutil.py — одна на всё приложение.
 
-    ВАЖНО: приложение слушает только localhost за Nginx, который сам перезаписывает
-    X-Forwarded-For, поэтому подделать заголовок снаружи нельзя (см. deploy/nginx.conf).
+    Там же объяснено, почему X-Forwarded-For читается только при TRUST_PROXY=1.
     """
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()[:45]
-    return (request.client.host if request.client else "")[:45]
+    from .netutil import client_ip as _client_ip
+
+    return _client_ip(request)
 
 
 # ---------------------------------------------------------------------------
@@ -330,6 +328,9 @@ SECURITY_EVENT_LABELS: dict[str, str] = {
     "password_changed": "Пароль изменён",
     "guard_device_revoked": "Доверенное устройство отозвано",
     "guard_devices_revoked_all": "Снято доверие со всех устройств",
+    "passkey_added": "Добавлен passkey (ключ входа)",
+    "passkey_removed": "Удалён passkey",
+    "login_passkey": "Вход по passkey",
 }
 
 

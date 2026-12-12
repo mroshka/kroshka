@@ -6,8 +6,10 @@ argon2-cffi==23.1.0
 python-multipart==0.0.20
 itsdangerous==2.2.0
 pyotp==2.9.0
-cryptography==51.0.1     # AES-256-GCM для TOTP-секретов (app/crypto.py)
-python-dotenv==1.0.1
+cryptography==51.0.1     # AES-256-GCM для TOTP-секретов и PII (app/crypto.py, app/pii.py)
+python-dotenv==1.2.4
+# Passkeys (WebAuthn): проверка подписи и разбор attestation. Тянет cbor2.
+webauthn==3.0.1
 # dev/test
 pytest==8.3.4
 httpx==0.28.1

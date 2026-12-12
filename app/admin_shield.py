@@ -12,9 +12,14 @@
     Угон сессии без пароля не даёт изменить ни строчки.
   * **Жёсткий перебор.** Для админского аккаунта 3 попытки вместо 5 и лок
     на 30 минут; счётчики отдельные от обычных пользователей.
+  * **Периметр.** Панель отвечает только с доверенных IP/CIDR
+    (`ADMIN_ALLOWED_NETWORKS`) и только на своём хосте (`ADMIN_HOST`).
+    Остальным — 404, как будто страницы не существует. Проверка стоит в
+    middleware, до роутинга: забыть повесить её на новый маршрут нельзя.
   * **Honeypot + автобан.** Запросы к `/wp-admin`, `/.env`, `/phpmyadmin`
     и подобным «чужим» путям считаются: после 5 попаданий IP уходит в бан
     на 30 минут. Сканер словаря не доходит до настоящей формы входа.
+    Если панель перенесена с `/admin`, старый путь тоже становится приманкой.
   * **Аварийный замок.** Файл `.admin-lock` (или `ADMIN_LOCKDOWN=1`) закрывает
     панель полностью: все админ-маршруты отвечают 404, даже с верной сессией.
 
@@ -37,6 +42,7 @@ from starlette.responses import PlainTextResponse
 from .config import settings
 from .db import SessionLocal
 from .models import BlockedIP, IntrusionStrike, utcnow
+from .netutil import client_ip, ip_allowed, request_host
 from .pii import ip_index
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,6 +71,20 @@ HONEYPOT_PATHS = frozenset(
 
 # Окно, в котором считаем попадания сканера.
 STRIKE_WINDOW_MINUTES = 10
+
+# Если панель перенесена на нестандартный путь, старый `/admin` становится
+# приманкой: там никогда не будет нашей страницы, зато сканеры ходят туда
+# первым делом. Так «спрятанный» путь ещё и работает как датчик.
+LEGACY_ADMIN_PATHS = ("/admin", "/admin/")
+
+
+def is_decoy(path: str) -> bool:
+    """Путь, которого у нас нет по определению."""
+    if path in HONEYPOT_PATHS:
+        return True
+    if settings.admin_base != "/admin":
+        return path in LEGACY_ADMIN_PATHS or path.startswith("/admin/")
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -175,25 +195,37 @@ class AdminShieldMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
         admin_prefix = settings.admin_base
+        is_admin_path = path == admin_prefix or path.startswith(admin_prefix + "/")
 
         interesting = (
-            path in HONEYPOT_PATHS
-            or path == admin_prefix
-            or path.startswith(admin_prefix + "/")
+            is_admin_path
+            or is_decoy(path)
             or path in ("/login", "/register")
+            or path.startswith("/login/passkey")
         )
         if not interesting:
             return await call_next(request)
 
         with SessionLocal() as db:
-            ip = _client_ip(request)
+            ip = client_ip(request)
+
+            # 0. Периметр. Панель физически не отвечает вне доверенной сети
+            #    и на чужом хосте. Отвечаем 404, а не 403: не подтверждаем,
+            #    что по этому адресу вообще что-то есть.
+            if is_admin_path:
+                if settings.admin_host and request_host(request) != settings.admin_host:
+                    _note_perimeter_deny(db, request, "host")
+                    return PlainTextResponse("Not Found", status_code=404)
+                if not ip_allowed(ip, settings.admin_allowed_networks):
+                    _note_perimeter_deny(db, request, "network")
+                    return PlainTextResponse("Not Found", status_code=404)
 
             # 1. Забаненный сканер не получает даже форму входа.
             if is_blocked(db, ip):
                 return PlainTextResponse("Access denied", status_code=403)
 
             # 2. Honeypot: путь, которого у нас нет. Считаем и отвечаем 404.
-            if path in HONEYPOT_PATHS:
+            if is_decoy(path):
                 just_banned = note_strike(db, ip, path)
                 sweep(db)
                 if just_banned:
@@ -201,15 +233,22 @@ class AdminShieldMiddleware(BaseHTTPMiddleware):
                 return PlainTextResponse("Not Found", status_code=404)
 
             # 3. Аварийный замок: панель закрыта целиком, ответ неотличим от 404.
-            if is_locked() and (path == admin_prefix or path.startswith(admin_prefix + "/")):
+            if is_locked() and is_admin_path:
                 return PlainTextResponse("Not Found", status_code=404)
 
         return await call_next(request)
 
 
-def _client_ip(request: Request) -> str:
-    """Тот же порядок, что в auth.client_ip: XFF только первый адрес."""
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()[:45]
-    return (request.client.host if request.client else "")[:45]
+def _note_perimeter_deny(db: Session, request: Request, reason: str) -> None:
+    """Отказ периметра — в аудит. Такие события редки и всегда интересны."""
+    from .auth import audit_deny
+
+    # Именно audit_deny: middleware закрывает сессию без commit, и обычный
+    # audit() потерялся бы вместе с транзакцией.
+    audit_deny(
+        db,
+        request,
+        f"admin.perimeter.{reason}",
+        outcome="deny",
+        detail=f"ip#{ip_index(client_ip(request))[:8]}",
+    )

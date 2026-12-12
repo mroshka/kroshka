@@ -940,3 +940,24 @@ label.has-error select { border-color: var(--berry); background: #fff5f8; }
 @media (max-width: 760px) {
   .shield-grid { grid-template-columns: 1fr 1fr; }
 }
+
+/* ================= Passkeys (WebAuthn) ================= */
+.passkey-login { margin-top: 18px; }
+.passkey-sep {
+  display: flex; align-items: center; gap: 12px;
+  margin: 16px 0; color: var(--muted);
+  font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .14em;
+}
+.passkey-sep::before, .passkey-sep::after {
+  content: ""; flex: 1 1 auto; height: 1px; background: var(--line);
+}
+.passkey-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  gap: 9px; width: 100%;
+}
+.passkey-btn svg { flex: 0 0 auto; }
+.passkey-hint { margin-top: 10px; line-height: 1.45; }
+.notice-warn {
+  background: linear-gradient(120deg, #fff9e8, #fff2cf);
+  border-color: #f0d9a0; color: #7a5300;
+}

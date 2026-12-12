@@ -7,7 +7,9 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import os
+import warnings
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -54,6 +56,31 @@ def _decode_key(raw: str) -> bytes | None:
     return None
 
 
+def _networks(name: str, *, strict: bool) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """Разбирает список IP/CIDR через запятую.
+
+    В проде ошибка в записи — это RuntimeError (fail-closed): опечатка
+    `203.0.113.7/33` не должна тихо открыть панель всему интернету.
+    В dev — предупреждение и пропуск строки.
+    """
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return ()
+    parsed: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for chunk in raw.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        try:
+            parsed.append(ipaddress.ip_network(chunk, strict=False))
+        except ValueError:
+            message = f"{name}: {chunk!r} — не IP и не CIDR"
+            if strict:
+                raise RuntimeError(message) from None
+            warnings.warn(message, stacklevel=2)
+    return tuple(parsed)
+
+
 class Settings:
     def __init__(self) -> None:
         self.env: str = os.getenv("APP_ENV", "dev").strip().lower()
@@ -96,6 +123,37 @@ class Settings:
         self.admin_ban_minutes: int = _int("ADMIN_BAN_MINUTES", 30)
         # Аварийная блокировка панели: env или файл .admin-lock в корне проекта.
         self.admin_lockdown: bool = _bool("ADMIN_LOCKDOWN", False)
+        # Задержка перед ответом на неудачный админский вход (мс). Перебор
+        # становится медленнее, а человеку 0,3 с незаметны. 0 — выключено.
+        self.admin_login_delay_ms: int = _int("ADMIN_LOGIN_DELAY_MS", 300)
+
+        # --- сетевой периметр админки (главный слой защиты) ---
+        # Список IP/CIDR, с которых панель вообще существует. Пусто — панель
+        # открыта всем (удобно локально), но в проде это должно быть заполнено:
+        # ADMIN_ALLOWED_NETWORKS=203.0.113.7/32,10.8.0.0/24
+        # Запрос с чужого адреса получает 404 — как будто страницы нет.
+        self.admin_allowed_networks = _networks("ADMIN_ALLOWED_NETWORKS", strict=self.is_prod)
+        # Отдельный хост для панели (admin.example.com). Если задан, на основном
+        # домене админ-маршруты не существуют: два контура на одном процессе.
+        self.admin_host: str = os.getenv("ADMIN_HOST", "").strip().lower()
+        # Доверять ли X-Forwarded-For. Включать ТОЛЬКО когда приложение стоит
+        # за прокси, который сам перезаписывает заголовок (nginx/Cloudflare).
+        # Иначе клиент подделает IP и обойдёт и лимиты, и список сетей.
+        self.trust_proxy: bool = _bool("TRUST_PROXY", self.is_prod)
+
+        # --- passkeys / WebAuthn (устойчивый к фишингу второй фактор) ---
+        self.passkey_enabled: bool = _bool("PASSKEY_ENABLED", True)
+        # RP ID = домен без схемы и порта. Пусто — берём из Host запроса
+        # (Host уже проверен TrustedHostMiddleware, подменить его нельзя).
+        self.webauthn_rp_id: str = os.getenv("WEBAUTHN_RP_ID", "").strip().lower()
+        self.webauthn_rp_name: str = os.getenv("WEBAUTHN_RP_NAME", "Крошка").strip() or "Крошка"
+        # Полный origin, например https://bakery.example.com. Пусто — собираем
+        # из схемы и Host. Нужен, когда приложение за прокси и схема теряется.
+        self.webauthn_origin: str = os.getenv("WEBAUTHN_ORIGIN", "").strip().rstrip("/")
+        # true — админ с зарегистрированным passkey входит ТОЛЬКО им:
+        # пароль + TOTP для такого аккаунта перестают работать. Это и есть
+        # «фишинг невозможен»: поддельная страница не получит подпись.
+        self.admin_passkey_only: bool = _bool("ADMIN_PASSKEY_ONLY", False)
 
         # --- Argon2id (только для ускорения тестов; в prod не переопределять) ---
         self.argon2_time_cost: int = _int("ARGON2_TIME_COST", 3)

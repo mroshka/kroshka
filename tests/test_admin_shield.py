@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 from datetime import timedelta
 
 from sqlalchemy import select
@@ -258,3 +259,107 @@ def test_old_style_admin_session_is_sent_to_login(client):
 
     with SessionLocal() as db:
         assert db.scalar(select(UserSession)).revoked_at is not None
+
+
+# ---------------------------------------------------------------------------
+# 7. Сетевой периметр: панель не существует вне доверенной сети
+# ---------------------------------------------------------------------------
+def test_admin_is_404_from_foreign_network(client, monkeypatch):
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    assert client.get("/admin/").status_code == 200
+
+    monkeypatch.setattr(settings, "admin_allowed_networks", (ipaddress.ip_network("10.8.0.0/24"),))
+    monkeypatch.setattr(admin_shield, "client_ip", lambda request: "203.0.113.9")
+
+    # С чужого адреса панели будто нет — и витрина при этом работает.
+    assert client.get("/admin/").status_code == 404
+    assert client.get("/admin/products").status_code == 404
+    assert client.get("/").status_code == 200
+
+    with SessionLocal() as db:
+        events = [row.event for row in db.scalars(select(AuditLog)).all()]
+    assert "admin.perimeter.network" in events
+
+
+def test_admin_works_from_allowed_network(client, monkeypatch):
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+
+    monkeypatch.setattr(settings, "admin_allowed_networks", (ipaddress.ip_network("10.8.0.0/24"),))
+    monkeypatch.setattr(admin_shield, "client_ip", lambda request: "10.8.0.5")
+    assert client.get("/admin/").status_code == 200
+
+
+def test_admin_host_isolation(client, monkeypatch):
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+
+    monkeypatch.setattr(settings, "admin_host", "admin.kroshka.test")
+    # Основной домен панель не обслуживает вовсе.
+    assert client.get("/admin/").status_code == 404
+    assert client.get("/").status_code == 200
+
+
+def test_legacy_admin_path_becomes_decoy_when_panel_moved(monkeypatch):
+    monkeypatch.setattr(settings, "admin_base", "/panel")
+    assert admin_shield.is_decoy("/admin")
+    assert admin_shield.is_decoy("/admin/login")
+
+    monkeypatch.setattr(settings, "admin_base", "/admin")
+    # Если панель и есть /admin, приманкой он быть не может.
+    assert not admin_shield.is_decoy("/admin")
+
+
+def test_ip_allowed_handles_cidr_and_garbage():
+    from app import netutil
+
+    nets = (ipaddress.ip_network("10.8.0.0/24"),)
+    assert netutil.ip_allowed("10.8.0.7", nets) is True
+    assert netutil.ip_allowed("10.9.0.7", nets) is False
+    assert netutil.ip_allowed("not-an-ip", nets) is False
+    # Пустой список = периметр не настроен (локальная разработка).
+    assert netutil.ip_allowed("1.2.3.4", ()) is True
+
+
+def test_xff_is_trusted_only_behind_proxy(monkeypatch):
+    from types import SimpleNamespace
+
+    from app import netutil
+
+    request = SimpleNamespace(
+        headers={"x-forwarded-for": "1.2.3.4, 10.0.0.1"},
+        client=SimpleNamespace(host="10.0.0.1"),
+    )
+
+    monkeypatch.setattr(settings, "trust_proxy", False)
+    # Без прокси заголовок — это то, что прислал клиент. Верить нельзя.
+    assert netutil.client_ip(request) == "10.0.0.1"
+
+    monkeypatch.setattr(settings, "trust_proxy", True)
+    assert netutil.client_ip(request) == "1.2.3.4"
+
+
+# ---------------------------------------------------------------------------
+# 8. Не светим панель: robots.txt, noindex, ссылки
+# ---------------------------------------------------------------------------
+def test_robots_txt_forbids_everything(client):
+    response = client.get("/robots.txt")
+    assert response.status_code == 200
+    assert "Disallow: /" in response.text
+    # Главная ошибка — перечислить закрытые пути: это карта для сканера.
+    assert "admin" not in response.text.lower()
+
+
+def test_admin_pages_are_noindex(client):
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    response = client.get("/admin/")
+    assert "noindex" in response.headers.get("x-robots-tag", "")
+
+
+def test_public_html_has_no_admin_link(client):
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    html = client.get("/").text
+    assert 'href="/admin' not in html

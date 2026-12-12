@@ -1,0 +1,236 @@
+{% extends "base.html" %}
+{% block title %}Passkeys — {{ site_name }}{% endblock %}
+{% block content %}
+<section class="panel guard-head">
+  <div class="guard-head-main">
+    <div class="guard-badge" aria-hidden="true">
+      <svg viewBox="0 0 48 56" width="34" height="40" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M24 3a9 9 0 0 0-9 9v5h-2a4 4 0 0 0-4 4v25a4 4 0 0 0 4 4h22a4 4 0 0 0 4-4V21a4 4 0 0 0-4-4h-2v-5a9 9 0 0 0-9-9Zm-5 14v-5a5 5 0 0 1 10 0v5H19Z"
+              fill="url(#g3)" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
+        <circle cx="24" cy="34" r="3.4" fill="#fff"/>
+        <path d="M24 37v6" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+        <defs>
+          <linearGradient id="g3" x1="4" y1="2" x2="44" y2="53" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#ff5fa2"/><stop offset="1" stop-color="#e6006e"/>
+          </linearGradient>
+        </defs>
+      </svg>
+    </div>
+    <div>
+      <p class="hero-kicker dark">Защита входа</p>
+      <h1>Passkeys</h1>
+      <p class="muted">
+        Ключ, который невозможно зафишинговать: приватная часть не покидает
+        устройство, а подпись привязана к настоящему домену.
+      </p>
+    </div>
+  </div>
+  <p>
+    {% if passkeys %}<span class="badge st-ready">привязано {{ passkeys|length }}</span>
+    {% else %}<span class="badge st-new">ни одного ключа</span>{% endif %}
+  </p>
+</section>
+
+{% if not available %}
+<section class="panel">
+  <h2>Недоступно на этом сервере</h2>
+  <p class="muted">
+    Библиотека WebAuthn не установлена, поэтому церемонии passkey выключены.
+    Вход по паролю и Guard продолжают работать.
+  </p>
+</section>
+{% else %}
+
+{% if passkey_only %}
+<div class="notice notice-warn">
+  Для этого аккаунта включён режим «только passkey»: пароль и код больше
+  не принимаются. Не удаляйте все ключи — иначе в панель будет не войти.
+</div>
+{% endif %}
+
+<section class="panel">
+  <h2>Привязанные ключи</h2>
+  <p class="muted small">
+    Это устройства, которыми можно подтвердить вход: Touch ID, Windows Hello,
+    Face ID, аппаратный ключ. В базе лежит только публичный ключ — украсть
+    «пароль» из неё нельзя.
+  </p>
+
+  {% if passkeys %}
+  <table class="device-table">
+    <thead>
+      <tr><th>Ключ</th><th>Добавлен</th><th>Последний вход</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for p in passkeys %}
+      <tr>
+        <td data-label="Ключ"><strong>{{ p.label_plain }}</strong></td>
+        <td data-label="Добавлен">{{ p.created_at.strftime('%d.%m.%Y') }}</td>
+        <td data-label="Последний вход">{{ p.last_used_at.strftime('%d.%m.%Y, %H:%M') }}</td>
+        <td class="actions">
+          <form method="post" action="/account/passkeys/{{ p.id }}/delete" data-passkey-delete>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="password" data-password-copy>
+            <button type="submit" class="danger small-btn">Удалить</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="notice">
+    Ключей пока нет. Добавьте хотя бы один — и вход станет устойчив к фишингу
+    и перебору: подобрать отпечаток пальца нельзя.
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Добавить ключ</h2>
+  <p class="muted small">
+    Изменение ключей требует повторного пароля: угнанная сессия не должна
+    иметь возможности подложить свой ключ. Название ключа подставится само
+    (браузер и ОС).
+  </p>
+  <form id="passkey-add-form" autocomplete="off">
+    <label>Пароль
+      <input type="password" id="passkey-password" name="password" maxlength="256"
+             autocomplete="current-password" placeholder="подтвердите пароль">
+    </label>
+    <button type="button" class="primary" id="passkey-add">
+      Добавить passkey
+      <span class="muted small">({{ passkeys|length }} из {{ max_passkeys }})</span>
+    </button>
+    <p class="muted small" id="passkey-note" hidden></p>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Почему это защищает от фишинга</h2>
+  <ol class="guard-steps">
+    <li>
+      <strong>Ключ не уезжает с устройства.</strong> Сервер хранит только
+      публичную половину. Дамп базы не даёт войти — в отличие от пароля или
+      TOTP-секрета.
+    </li>
+    <li>
+      <strong>Подпись привязана к домену.</strong> Браузер откажется подписывать
+      запрос для копии сайта на похожем адресе, поэтому украденная страница
+      входа бесполезна.
+    </li>
+    <li>
+      <strong>Ответ одноразовый.</strong> Каждая церемония использует новый
+      challenge, который живёт 5 минут и подписан серверным ключом.
+    </li>
+  </ol>
+  <p class="mt"><a class="button" href="/account">← в личный кабинет</a></p>
+</section>
+
+<script nonce="{{ csp_nonce }}">
+(function () {
+  "use strict";
+  var btn = document.getElementById("passkey-add");
+  var note = document.getElementById("passkey-note");
+  var pw = document.getElementById("passkey-password");
+  if (!btn) return;
+
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    btn.disabled = true;
+    note.hidden = false;
+    note.textContent = "Браузер не поддерживает passkey. Попробуйте Safari, Chrome или Edge последней версии.";
+    return;
+  }
+
+  var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  var csrf = csrfMeta ? csrfMeta.getAttribute("content") : "";
+
+  function b64urlToBuf(value) {
+    var pad = value.length % 4 ? "=".repeat(4 - (value.length % 4)) : "";
+    var raw = atob(value.replace(/-/g, "+").replace(/_/g, "/") + pad);
+    var bytes = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  }
+
+  function bufToB64url(buffer) {
+    var bytes = new Uint8Array(buffer);
+    var raw = "";
+    for (var i = 0; i < bytes.length; i++) raw += String.fromCharCode(bytes[i]);
+    return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function post(url, payload) {
+    return fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-CSRF-Token": csrf
+      },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (!r.ok || data.ok === false) throw new Error(data.error || ("HTTP " + r.status));
+        return data;
+      });
+    });
+  }
+
+  function say(text) { note.hidden = false; note.textContent = text; }
+
+  btn.addEventListener("click", function () {
+    btn.disabled = true;
+    note.hidden = true;
+    post("/account/passkeys/begin", { password: pw ? pw.value : "" })
+      .then(function (data) {
+        var publicKey = data.publicKey;
+        publicKey.challenge = b64urlToBuf(publicKey.challenge);
+        publicKey.user.id = b64urlToBuf(publicKey.user.id);
+        if (publicKey.excludeCredentials) {
+          publicKey.excludeCredentials = publicKey.excludeCredentials.map(function (c) {
+            return { type: c.type, id: b64urlToBuf(c.id), transports: c.transports };
+          });
+        }
+        return navigator.credentials.create({ publicKey: publicKey });
+      })
+      .then(function (cred) {
+        var attestation = {
+          id: cred.id,
+          rawId: bufToB64url(cred.rawId),
+          type: cred.type,
+          response: {
+            clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+            attestationObject: bufToB64url(cred.response.attestationObject),
+            transports: cred.response.getTransports ? cred.response.getTransports() : []
+          },
+          clientExtensionResults: cred.getClientExtensionResults()
+        };
+        return post("/account/passkeys/complete", { credential: attestation });
+      })
+      .then(function () { window.location.reload(); })
+      .catch(function (err) {
+        var message = String(err && err.message ? err.message : err);
+        if (message === "password") say("Неверный пароль.");
+        else if (message === "challenge") say("Время подтверждения истекло. Нажмите ещё раз.");
+        else if (err && err.name === "InvalidStateError") say("Этот ключ уже привязан к аккаунту.");
+        else if (err && err.name === "NotAllowedError") say("Создание ключа отменено.");
+        else say("Не удалось добавить ключ. Попробуйте ещё раз.");
+      })
+      .then(function () { btn.disabled = false; });
+  });
+
+  // Один пароль на страницу: перед отправкой формы удаления копируем его
+  // в скрытое поле, чтобы не заставлять вводить одно и то же у каждой строки.
+  var forms = document.querySelectorAll("form[data-passkey-delete]");
+  Array.prototype.forEach.call(forms, function (form) {
+    form.addEventListener("submit", function () {
+      var hidden = form.querySelector("[data-password-copy]");
+      if (hidden && pw) hidden.value = pw.value;
+    });
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

@@ -54,6 +54,10 @@
       Доверенных устройств: <strong>{{ devices|length }}</strong> — на них код
       не спрашивается. Управление и отзыв — на странице Guard.
     </p>
+    <p class="muted small">
+      <a href="/account/passkeys">Passkeys →</a> — вход по отпечатку или
+      аппаратному ключу. Не фишируется и не подбирается.
+    </p>
 
     <p>
       Резервных кодов осталось: <strong>{{ codes_left }}</strong> из 10.
@@ -103,6 +107,10 @@
       Резервные коды (10 штук) появятся автоматически сразу после подтверждения.
     </p>
     <p class="mt"><a class="button primary" href="/account/2fa/setup">Включить второй фактор</a></p>
+    <p class="muted small">
+      Альтернатива, которая не фишируется: <a href="/account/passkeys">passkey</a> —
+      вход по отпечатку пальца, Face ID или аппаратному ключу.
+    </p>
   {% endif %}
 </section>
 

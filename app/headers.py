@@ -75,6 +75,18 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Скрываем версию/имя сервера: меньше информации для фингерпринтинга.
         response.headers["Server"] = "bakery"
 
+        # Закрытые разделы не индексируются даже если на них когда-нибудь
+        # появится внешняя ссылка. robots.txt для этого недостаточно: он
+        # только просит, а заголовок — прямой запрет для поисковика.
+        path = request.url.path
+        if (
+            path == settings.admin_base
+            or path.startswith(settings.admin_base + "/")
+            or path.startswith("/account")
+            or path.startswith("/login/2fa")
+        ):
+            response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+
         if settings.is_prod:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
 

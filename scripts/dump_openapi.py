@@ -80,6 +80,18 @@ CSRF_PROPERTY = {
     ),
 }
 
+# JSON-эндпоинты (passkeys) шлют токен заголовком: fetch не умеет поле формы.
+CSRF_HEADER = {
+    "name": "X-CSRF-Token",
+    "in": "header",
+    "required": True,
+    "schema": {"type": "string"},
+    "description": (
+        "CSRF-токен для JSON-запросов — то же значение, что в "
+        "`<meta name=\"csrf-token\">` страницы."
+    ),
+}
+
 
 def form_schema(name: str) -> dict[str, Any]:
     schema = FORM_MODELS[name].model_json_schema()
@@ -225,6 +237,37 @@ ROUTES: list[Route] = [
     Route("post", "/logout", "auth", "Выйти",
           "Удаляет текущую сессию из БД и стирает cookie.",
           body="CsrfOnlyForm", redirect=True, auth="user"),
+    Route("post", "/login/passkey/begin", "auth", "Вход по passkey: начало",
+          "Шаг 1 из 2. Отдаёт параметры для `navigator.credentials.get`. Список ключей "
+          "не передаётся: вход безымянный, браузер сам предлагает сохранённые ключи. "
+          "Так нельзя выяснить, у кого passkey включён. Ограничено по IP.",
+          params=[CSRF_HEADER],
+          extra={
+              "responses": {
+                  "200": {"description": "Параметры церемонии входа", "content": {"application/json": {"schema": {"type": "object"}}}},
+                  "429": {"$ref": "#/components/responses/TooManyRequests"},
+              },
+          }),
+    Route("post", "/login/passkey/complete", "auth", "Вход по passkey: проверка подписи",
+          "Шаг 2 из 2. Проверяет origin, RP ID, challenge и подпись, а также что счётчик "
+          "подписей вырос (иначе ключ клонирован). При успехе выдаётся новая сессия; для "
+          "администратора — админская: короткая и привязанная к браузеру.",
+          params=[CSRF_HEADER],
+          extra={
+              "json_body": {
+                  "type": "object",
+                  "properties": {
+                      "credential": {"type": "object", "description": "Результат `navigator.credentials.get` (JSON)"},
+                      "next": {"type": "string", "description": "Куда вернуться после входа"},
+                  },
+                  "required": ["credential"],
+              },
+              "responses": {
+                  "200": {"description": "Сессия выдана", "content": {"application/json": {"schema": {"type": "object"}}}},
+                  "401": {"description": "Подпись неверна или ключ неизвестен"},
+                  "429": {"$ref": "#/components/responses/TooManyRequests"},
+              },
+          }),
     # ---------------- кабинет ----------------
     Route("get", "/account", "account", "Личный кабинет",
           "Профиль, смена пароля, свои заявки, настройка двухфакторной аутентификации.",
@@ -297,6 +340,53 @@ ROUTES: list[Route] = [
           "Отзывает все доверенные устройства, кроме текущего браузера: иначе человек "
           "выкинул бы сам себя и при следующем входе получил код.",
           body="CsrfOnlyForm", redirect=True, auth="user"),
+    # ---------------- passkeys (WebAuthn) ----------------
+    Route("get", "/account/passkeys", "account", "Passkeys: ключи входа",
+          "Список привязанных ключей WebAuthn (Touch ID, Windows Hello, аппаратные ключи), "
+          "кнопка добавления и удаления. В базе хранится только публичный ключ: украсть "
+          "из дампа нечего, а подделать страницу входа бесполезно — браузер проверяет origin.",
+          page=True, auth="user"),
+    Route("post", "/account/passkeys/begin", "account", "Passkey: начать привязку ключа",
+          "Шаг 1 из 2. Возвращает параметры для `navigator.credentials.create` и кладёт "
+          "challenge в подписанную cookie на 5 минут. Требует повторного пароля, если окно "
+          "step-up истекло: угнанная сессия не должна подкладывать свой ключ.",
+          auth="user",
+          params=[CSRF_HEADER],
+          extra={
+              "json_body": {
+                  "type": "object",
+                  "properties": {"password": {"type": "string", "description": "Текущий пароль (нужен, если окно step-up истекло)"}},
+                  "additionalProperties": False,
+              },
+              "responses": {
+                  "200": {"description": "Параметры церемонии регистрации", "content": {"application/json": {"schema": {"type": "object"}}}},
+                  "403": {"$ref": "#/components/responses/Forbidden"},
+                  "429": {"description": "Слишком много неверных паролей"},
+              },
+          }),
+    Route("post", "/account/passkeys/complete", "account", "Passkey: завершить привязку",
+          "Шаг 2 из 2. Проверяет attestation: origin, RP ID, challenge, флаги UP и UV, "
+          "подпись. Сохраняет публичный ключ и счётчик подписей.",
+          auth="user",
+          params=[CSRF_HEADER],
+          extra={
+              "json_body": {
+                  "type": "object",
+                  "properties": {"credential": {"type": "object", "description": "Результат `navigator.credentials.create` (JSON)"}},
+                  "required": ["credential"],
+              },
+              "responses": {
+                  "200": {"description": "Ключ привязан", "content": {"application/json": {"schema": {"type": "object"}}}},
+                  "400": {"description": "Церемония отклонена: истёк challenge или подпись неверна"},
+              },
+          }),
+    Route("post", "/account/passkeys/{passkey_id}/delete", "account", "Удалить passkey",
+          "Удаляет ключ. Фильтр по `user_id` — внутри SQL, чужой id даёт 404. "
+          "Без активного step-up требуется пароль.",
+          body="PasskeyDeleteForm", redirect=True, auth="user",
+          params=[{"name": "passkey_id", "in": "path", "required": True, "schema": {"type": "string"},
+                   "description": "id ключа (32 hex)"}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
     # ---------------- админ-панель ----------------
     Route("get", "/admin", "admin", "Дашборд",
           "Сводка: количество заявок по статусам, товары, пользователи, последние события аудита.",
@@ -371,6 +461,9 @@ ROUTES: list[Route] = [
     # ---------------- служебное ----------------
     Route("get", "/healthz", "service", "Проверка живости",
           "Возвращает `ok` обычным текстом. Используется балансировщиком и systemd."),
+    Route("get", "/robots.txt", "service", "Правила для поисковых роботов",
+          "Один общий запрет `Disallow: /` — и ни одного конкретного пути. Перечислять "
+          "закрытые разделы в robots.txt нельзя: это готовая карта для сканера."),
 ]
 
 TAGS = [
@@ -466,6 +559,12 @@ def build_operation(route: Route) -> dict[str, Any]:
                 }
             },
         }
+    json_body = route.extra.get("json_body")
+    if json_body:
+        op["requestBody"] = {
+            "required": False,
+            "content": {"application/json": {"schema": json_body}},
+        }
     if route.auth == "none":
         op["security"] = []
     else:
@@ -536,6 +635,17 @@ def build_spec() -> dict[str, Any]:
         "type": "object",
         "description": "Операция без собственных полей: нужен только CSRF-токен.",
         "properties": {"csrf_token": dict(CSRF_PROPERTY)},
+        "required": ["csrf_token"],
+        "additionalProperties": False,
+    }
+
+    schemas["PasskeyDeleteForm"] = {
+        "type": "object",
+        "description": "Удаление ключа. Пароль нужен, только если окно step-up истекло.",
+        "properties": {
+            "password": {"type": "string", "description": "Текущий пароль"},
+            "csrf_token": dict(CSRF_PROPERTY),
+        },
         "required": ["csrf_token"],
         "additionalProperties": False,
     }

@@ -13,6 +13,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
+from . import passkeys as passkeys_engine
 from .config import APP_DIR, settings
 from .models import ORDER_STATUSES
 
@@ -124,6 +125,9 @@ templates.env.globals.update(
     reservation_statuses=tuple(RESERVATION_LABELS),
     statuses=ORDER_STATUSES,
     admin_base=settings.admin_base,
+    # Кнопка «Войти с passkey» показывается только если фича включена
+    # и библиотека WebAuthn реально установлена.
+    passkey_enabled=settings.passkey_enabled and passkeys_engine.AVAILABLE,
     site_name=SITE_NAME,
     site_tagline=SITE_TAGLINE,
     contacts=CONTACTS,

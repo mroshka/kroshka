@@ -24,6 +24,10 @@
     <div><span>{{ security.failed_24h }}</span><small>неудачных попыток за сутки</small></div>
     <div><span>{{ security.strikes_24h }}</span><small>обращений к honeypot</small></div>
     <div><span>{{ security.blocked|length }}</span><small>IP в бане</small></div>
+    <div><span>{{ security.perimeter_24h }}</span><small>отказов периметра за сутки</small></div>
+    <div><span>{{ security.admin_logins_24h }}</span><small>входов в панель за сутки</small></div>
+    <div><span>{{ security.passkeys }}</span><small>привязано passkeys</small></div>
+    <div><span>{{ security.new_devices_24h }}</span><small>новых доверенных устройств</small></div>
   </div>
 
   <p class="muted small">
@@ -31,6 +35,13 @@
     {{ security.idle_minutes }} мин простоя; она привязана к браузеру. Любое
     изменение данных требует пароль заново (10 минут).
   </p>
+  {% if security.perimeter_24h %}
+    <div class="notice notice-warn">
+      За сутки {{ security.perimeter_24h }} раз стучались в панель снаружи
+      доверенной сети или с чужого хоста — все получили 404. Если это не вы,
+      проверьте <code>ADMIN_ALLOWED_NETWORKS</code> и журнал аудита.
+    </div>
+  {% endif %}
   {% if security.last_admin_login %}
     <p class="muted small">
       Последний вход в панель: {{ security.last_admin_login.ts.strftime('%d.%m.%Y, %H:%M') }}.

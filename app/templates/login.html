@@ -16,6 +16,130 @@
     </label>
     <button type="submit" class="primary">Войти</button>
   </form>
+
+  {% if passkey_enabled %}
+  <div class="passkey-login">
+    <div class="passkey-sep"><span>или</span></div>
+    <button type="button" class="secondary passkey-btn" id="passkey-login">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" width="18" height="18">
+        <path d="M12 3a5 5 0 0 0-5 5v2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7a2 2 0 0 0-2-2h-1V8a5 5 0 0 0-5-5Zm-3 7V8a3 3 0 0 1 6 0v2H9Z" fill="currentColor"/>
+      </svg>
+      Войти с passkey
+    </button>
+    <p class="muted small" id="passkey-login-note" hidden></p>
+    <p class="muted small passkey-hint">
+      Passkey — это отпечаток пальца, Face ID или аппаратный ключ. Пароль и код
+      вводить не нужно, а поддельная страница входа не получит подпись: браузер
+      подписывает только настоящий домен.
+    </p>
+  </div>
+  {% endif %}
+
   <p class="muted small">Нет аккаунта? <a href="/register">Зарегистрироваться</a></p>
 </section>
+
+{% if passkey_enabled %}
+<script nonce="{{ csp_nonce }}">
+(function () {
+  "use strict";
+  var btn = document.getElementById("passkey-login");
+  var note = document.getElementById("passkey-login-note");
+  if (!btn) return;
+
+  // В старых браузерах WebAuthn нет — прячем кнопку, а не показываем ошибку.
+  if (!window.PublicKeyCredential || !navigator.credentials) { btn.hidden = true; return; }
+
+  var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  var csrf = csrfMeta ? csrfMeta.getAttribute("content") : "";
+  var nextUrl = {{ (next or '')|tojson }};
+
+  function b64urlToBuf(value) {
+    var pad = value.length % 4 ? "=".repeat(4 - (value.length % 4)) : "";
+    var raw = atob(value.replace(/-/g, "+").replace(/_/g, "/") + pad);
+    var bytes = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  }
+
+  function bufToB64url(buffer) {
+    var bytes = new Uint8Array(buffer);
+    var raw = "";
+    for (var i = 0; i < bytes.length; i++) raw += String.fromCharCode(bytes[i]);
+    return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function post(url, payload) {
+    return fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-CSRF-Token": csrf
+      },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (!r.ok || data.ok === false) {
+          throw new Error(data.error || ("HTTP " + r.status));
+        }
+        return data;
+      });
+    });
+  }
+
+  function fail(message) {
+    note.hidden = false;
+    note.textContent = message;
+  }
+
+  btn.addEventListener("click", function () {
+    btn.disabled = true;
+    note.hidden = true;
+    post("/login/passkey/begin", {})
+      .then(function (data) {
+        var publicKey = data.publicKey;
+        publicKey.challenge = b64urlToBuf(publicKey.challenge);
+        if (publicKey.allowCredentials) {
+          publicKey.allowCredentials = publicKey.allowCredentials.map(function (c) {
+            return { type: c.type, id: b64urlToBuf(c.id), transports: c.transports };
+          });
+        }
+        return navigator.credentials.get({ publicKey: publicKey });
+      })
+      .then(function (cred) {
+        var assertion = {
+          id: cred.id,
+          rawId: bufToB64url(cred.rawId),
+          type: cred.type,
+          response: {
+            clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+            authenticatorData: bufToB64url(cred.response.authenticatorData),
+            signature: bufToB64url(cred.response.signature),
+            userHandle: cred.response.userHandle ? bufToB64url(cred.response.userHandle) : null
+          },
+          clientExtensionResults: cred.getClientExtensionResults()
+        };
+        return post("/login/passkey/complete", { credential: assertion, next: nextUrl });
+      })
+      .then(function (data) {
+        window.location.assign(data.next || "/account");
+      })
+      .catch(function (err) {
+        var message = String(err && err.message ? err.message : err);
+        if (message === "ratelimit") {
+          fail("Слишком много попыток. Подождите пару минут.");
+        } else if (message === "failed" || message === "challenge") {
+          fail("Ключ не подошёл или время подтверждения истекло. Попробуйте ещё раз.");
+        } else if (err && err.name === "NotAllowedError") {
+          fail("Подтверждение отменено или истекло время ожидания.");
+        } else {
+          fail("Не удалось войти по ключу. Попробуйте пароль или повторите позже.");
+        }
+      })
+      .then(function () { btn.disabled = false; });
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}

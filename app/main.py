@@ -16,6 +16,7 @@ from .db import init_db
 from .headers import SecurityHeadersMiddleware
 from .limits import BodyLimitMiddleware
 from .routers import account, admin, api, auth, public
+from .routers import passkeys as passkey_routes
 from .templating import render
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -111,8 +112,21 @@ def healthz() -> PlainTextResponse:
     return PlainTextResponse("ok")
 
 
+@app.get("/robots.txt", include_in_schema=False)
+def robots() -> PlainTextResponse:
+    """Закрываем весь сайт от индексации.
+
+    Причины: на страницах есть персональные данные и CSRF-токены, а главное —
+    в robots.txt нельзя перечислять закрытые пути. Классическая ошибка —
+    `Disallow: /admin` — это фактически карта для сканера: он сразу узнаёт,
+    где панель. Поэтому здесь один общий запрет и ни одного конкретного пути.
+    """
+    return PlainTextResponse("User-agent: *\nDisallow: /\n", headers={"Cache-Control": "public, max-age=3600"})
+
+
 app.include_router(api.router)          # JSON API, только чтение каталога
 app.include_router(public.router)
 app.include_router(auth.router)
+app.include_router(passkey_routes.router)  # /login/passkey/* и /account/passkeys/*
 app.include_router(account.router)
 app.include_router(admin.router, prefix=settings.admin_base)

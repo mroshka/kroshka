@@ -27,8 +27,10 @@ from ..models import (
     IntrusionStrike,
     Order,
     OrderItem,
+    Passkey,
     Product,
     Reservation,
+    TrustedDevice,
     User,
     UserSession,
     utcnow,
@@ -107,6 +109,26 @@ def dashboard(request: Request, db: DbDep, admin: AdminDep):
         ),
         "session_minutes": settings.admin_session_minutes,
         "idle_minutes": settings.admin_idle_minutes,
+        # Новые слои: периметр и passkeys. Показываем, что они реально работают,
+        # а не «включены в конфиге».
+        "perimeter_24h": db.scalar(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.event.like("admin.perimeter.%"), AuditLog.ts >= day_ago
+            )
+        )
+        or 0,
+        "admin_logins_24h": db.scalar(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.event.in_(("login.admin_ok", "login.admin_passkey_ok")),
+                AuditLog.ts >= day_ago,
+            )
+        )
+        or 0,
+        "passkeys": db.scalar(select(func.count(Passkey.id))) or 0,
+        "new_devices_24h": db.scalar(
+            select(func.count(TrustedDevice.id)).where(TrustedDevice.created_at >= day_ago)
+        )
+        or 0,
     }
 
     return render(

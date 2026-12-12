@@ -14,7 +14,7 @@ from app import crypto
 
 
 def test_encrypt_decrypt_roundtrip():
-    secret = "JBSWY3DPEHPK3PXP"
+    secret = "JBSWY3DPEHPK3PXP"  # noqa: secret — публичный тестовый вектор RFC 6238
     blob = crypto.encrypt_secret(secret, "7")
     assert blob != secret
     assert crypto.is_encrypted(blob)
@@ -22,7 +22,7 @@ def test_encrypt_decrypt_roundtrip():
 
 
 def test_ciphertext_is_not_plaintext_and_has_version_prefix():
-    secret = "JBSWY3DPEHPK3PXP"
+    secret = "JBSWY3DPEHPK3PXP"  # noqa: secret — публичный тестовый вектор RFC 6238
     blob = crypto.encrypt_secret(secret, "1")
     assert blob.startswith("v1.")
     assert secret not in blob

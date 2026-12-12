@@ -1,6 +1,7 @@
 """Регистрация, вход, выход."""
 from __future__ import annotations
 
+import time
 from datetime import timedelta
 from typing import Annotated
 from urllib.parse import quote
@@ -31,7 +32,7 @@ from ..config import settings
 from ..deps import ContextDep, DbDep, csrf_protect
 from ..models import ROLE_ADMIN, User, utcnow
 from ..pii import ip_index
-from .. import crypto, guard, twofa
+from .. import crypto, guard, passkeys as passkey_engine, twofa
 from ..schemas import LoginForm, RegisterForm, error_message
 from ..security import (
     attempts_count,
@@ -223,11 +224,36 @@ async def login(
                 )
         audit(db, request, "login.fail", outcome="fail", actor_email=data.email, detail=f"ip#{ip_index(ip)[:8]}")
         log_security(db, request, user, "login_failed_password")
+
+        # Задержка именно для админского аккаунта: скрипт, который перебирает
+        # панель, платит за каждую попытку. Человеку 0,3–1 с незаметны.
+        if is_admin_account and settings.admin_login_delay_ms > 0:
+            penalty = min(user.failed_logins if user is not None else 1, 3)
+            time.sleep(settings.admin_login_delay_ms * penalty / 1000)
+
         return render(request, "login.html", page="login", error=LOGIN_FAIL_MESSAGE, form=raw, next=next_url)
 
     if not authed.is_active:
         audit(db, request, "login.inactive", outcome="deny", actor=authed)
         return render(request, "login.html", page="login", error=LOGIN_FAIL_MESSAGE, form=raw, next=next_url)
+
+    # Режим «только passkey»: если у админа есть ключ, пароль и TOTP больше
+    # не принимаются. Именно это закрывает фишинг: поддельная страница может
+    # украсть пароль и код, но не подпись WebAuthn.
+    if (
+        settings.admin_passkey_only
+        and authed.role == ROLE_ADMIN
+        and passkey_engine.count_for_user(db, authed.id) > 0
+    ):
+        audit(db, request, "login.passkey_required", outcome="deny", actor=authed)
+        return render(
+            request,
+            "login.html",
+            page="login",
+            error="Для этого аккаунта вход только по passkey. Нажмите «Войти с passkey».",
+            form=raw,
+            next=next_url,
+        )
 
     # Успех: сбрасываем счётчики, гасим прежнюю сессию, выдаём новую (анти-fixation).
     authed.failed_logins = 0

@@ -38,6 +38,18 @@ services:
       ADMIN_BASE_PATH: ${ADMIN_BASE_PATH:-/admin}
       SESSION_IDLE_MINUTES: "30"
       SESSION_ABS_HOURS: "12"
+      # За nginx: X-Forwarded-For перезаписывается прокси, поэтому ему можно верить.
+      # Без этого флага приложение считало бы IP клиента адресом nginx.
+      TRUST_PROXY: "1"
+      # Периметр админки: пусто — панель доступна всем (только для демо).
+      # В бою: ADMIN_ALLOWED_NETWORKS=203.0.113.7/32,10.8.0.0/24
+      ADMIN_ALLOWED_NETWORKS: ${ADMIN_ALLOWED_NETWORKS:-}
+      # Отдельный поддомен для панели (пусто — тот же домен).
+      ADMIN_HOST: ${ADMIN_HOST:-}
+      # Passkeys (WebAuthn): домен, на котором они выпускаются.
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+      PASSKEY_ENABLED: ${PASSKEY_ENABLED:-true}
+      ADMIN_PASSKEY_ONLY: ${ADMIN_PASSKEY_ONLY:-false}
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "nginx", "--no-server-header"]
     networks: [internal]
     # читаемый только root контейнера; приложение работает не от root (см. Dockerfile)

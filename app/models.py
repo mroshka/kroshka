@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
 )
@@ -95,6 +96,7 @@ class User(Base):
     trusted_devices: Mapped[list["TrustedDevice"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    passkeys: Mapped[list["Passkey"]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
     # --- создание и чтение PII -------------------------------------------
     @classmethod
@@ -230,6 +232,45 @@ class TrustedDevice(Base):
     @property
     def is_active(self) -> bool:
         return self.revoked_at is None and self.expires_at > utcnow()
+
+
+class Passkey(Base):
+    """Passkey (WebAuthn) — второй фактор, который невозможно зафишинговать.
+
+    На сервере лежит только ПУБЛИЧНЫЙ ключ: приватный не покидает устройство
+    (Touch ID, Windows Hello, аппаратный ключ). Поэтому дамп базы не даёт
+    войти, а поддельная страница входа не получит подпись — браузер проверяет
+    origin и откажется подписывать чужой домен.
+
+    `credential_id` — публичный идентификатор ключа (браузер по нему находит
+    нужный), `sign_count` — счётчик подписей: если он уменьшился, ключ
+    клонировали.
+    """
+
+    __tablename__ = "passkeys"
+    __table_args__ = (Index("ix_passkeys_user", "user_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)  # uuid4().hex, не секрет
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    # base64url от rawId — уникален в мире, поэтому unique.
+    credential_id: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    # COSE-ключ в байтах. Публичный — хранить его открытым безопасно.
+    public_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    sign_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    transports: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    # Название ключа («MacBook Touch ID») — PII-связка, поэтому шифруется.
+    label: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="passkeys")
+
+    @property
+    def label_plain(self) -> str:
+        return decrypt_pii(self.label, self.id, field="label") or "Passkey"
+
+    def set_label(self, value: str) -> None:
+        self.label = encrypt_field((value or "")[:80], self.id, field="label")
 
 
 class BackupCode(Base):

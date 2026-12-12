@@ -519,6 +519,106 @@
         ]
       }
     },
+    "/login/passkey/begin": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Вход по passkey: начало",
+        "operationId": "post_login_passkey_begin",
+        "responses": {
+          "200": {
+            "description": "Параметры церемонии входа",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        },
+        "description": "Шаг 1 из 2. Отдаёт параметры для `navigator.credentials.get`. Список ключей не передаётся: вход безымянный, браузер сам предлагает сохранённые ключи. Так нельзя выяснить, у кого passkey включён. Ограничено по IP.",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "CSRF-токен для JSON-запросов — то же значение, что в `<meta name=\"csrf-token\">` страницы."
+          }
+        ],
+        "security": []
+      }
+    },
+    "/login/passkey/complete": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Вход по passkey: проверка подписи",
+        "operationId": "post_login_passkey_complete",
+        "responses": {
+          "200": {
+            "description": "Сессия выдана",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Подпись неверна или ключ неизвестен"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        },
+        "description": "Шаг 2 из 2. Проверяет origin, RP ID, challenge и подпись, а также что счётчик подписей вырос (иначе ключ клонирован). При успехе выдаётся новая сессия; для администратора — админская: короткая и привязанная к браузеру.",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "CSRF-токен для JSON-запросов — то же значение, что в `<meta name=\"csrf-token\">` страницы."
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "type": "object",
+                    "description": "Результат `navigator.credentials.get` (JSON)"
+                  },
+                  "next": {
+                    "type": "string",
+                    "description": "Куда вернуться после входа"
+                  }
+                },
+                "required": [
+                  "credential"
+                ]
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
     "/account": {
       "get": {
         "tags": [
@@ -1089,6 +1189,213 @@
             "application/x-www-form-urlencoded": {
               "schema": {
                 "$ref": "#/components/schemas/CsrfOnlyForm"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Passkeys: ключи входа",
+        "operationId": "get_account_passkeys",
+        "responses": {
+          "200": {
+            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          }
+        },
+        "description": "Список привязанных ключей WebAuthn (Touch ID, Windows Hello, аппаратные ключи), кнопка добавления и удаления. В базе хранится только публичный ключ: украсть из дампа нечего, а подделать страницу входа бесполезно — браузер проверяет origin.",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys/begin": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Passkey: начать привязку ключа",
+        "operationId": "post_account_passkeys_begin",
+        "responses": {
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "200": {
+            "description": "Параметры церемонии регистрации",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "description": "Слишком много неверных паролей"
+          }
+        },
+        "description": "Шаг 1 из 2. Возвращает параметры для `navigator.credentials.create` и кладёт challenge в подписанную cookie на 5 минут. Требует повторного пароля, если окно step-up истекло: угнанная сессия не должна подкладывать свой ключ.",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "CSRF-токен для JSON-запросов — то же значение, что в `<meta name=\"csrf-token\">` страницы."
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "description": "Текущий пароль (нужен, если окно step-up истекло)"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys/complete": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Passkey: завершить привязку",
+        "operationId": "post_account_passkeys_complete",
+        "responses": {
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "200": {
+            "description": "Ключ привязан",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Церемония отклонена: истёк challenge или подпись неверна"
+          }
+        },
+        "description": "Шаг 2 из 2. Проверяет attestation: origin, RP ID, challenge, флаги UP и UV, подпись. Сохраняет публичный ключ и счётчик подписей.",
+        "parameters": [
+          {
+            "name": "X-CSRF-Token",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "CSRF-токен для JSON-запросов — то же значение, что в `<meta name=\"csrf-token\">` страницы."
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "credential": {
+                    "type": "object",
+                    "description": "Результат `navigator.credentials.create` (JSON)"
+                  }
+                },
+                "required": [
+                  "credential"
+                ]
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/account/passkeys/{passkey_id}/delete": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Удалить passkey",
+        "operationId": "post_account_passkeys_passkey_id_delete",
+        "responses": {
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "description": "Удаляет ключ. Фильтр по `user_id` — внутри SQL, чужой id даёт 404. Без активного step-up требуется пароль.",
+        "parameters": [
+          {
+            "name": "passkey_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "id ключа (32 hex)"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyDeleteForm"
               }
             }
           }
@@ -1791,6 +2098,29 @@
         "description": "Возвращает `ok` обычным текстом. Используется балансировщиком и systemd.",
         "security": []
       }
+    },
+    "/robots.txt": {
+      "get": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Правила для поисковых роботов",
+        "operationId": "get_robots.txt",
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Один общий запрет `Disallow: /` — и ни одного конкретного пути. Перечислять закрытые разделы в robots.txt нельзя: это готовая карта для сканера.",
+        "security": []
+      }
     }
   },
   "components": {
@@ -2146,6 +2476,24 @@
         "type": "object",
         "description": "Операция без собственных полей: нужен только CSRF-токен.",
         "properties": {
+          "csrf_token": {
+            "type": "string",
+            "description": "CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST отклоняется с 403."
+          }
+        },
+        "required": [
+          "csrf_token"
+        ],
+        "additionalProperties": false
+      },
+      "PasskeyDeleteForm": {
+        "type": "object",
+        "description": "Удаление ключа. Пароль нужен, только если окно step-up истекло.",
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "Текущий пароль"
+          },
           "csrf_token": {
             "type": "string",
             "description": "CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST отклоняется с 403."
