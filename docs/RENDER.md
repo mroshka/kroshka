@@ -83,8 +83,7 @@ Health Check:   /healthz
 | Переменная | Значение |
 |---|---|
 | `APP_ENV` | `prod` |
-| `TRUST_PROXY` | `1` — Render стоит перед приложением и **дописывает** `X-Forwarded-For` |
-| `TRUST_PROXY_HOPS` | `1` — адрес берётся с конца заголовка, подделанное начало не учитывается |
+| `TRUST_PROXY` | `1` — Render стоит перед приложением; настоящий IP берётся из `X-Forwarded-For` справа налево, первый публичный |
 | `PYTHON_VERSION` | `3.13.12` — на Python 3.14 SQLAlchemy 2.0.36 падает на импорте моделей |
 | `REQUIRE_ADMIN_2FA` | `true` |
 | `SECRET_KEY` | из `gen_keys` |

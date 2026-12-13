@@ -323,52 +323,43 @@ def test_ip_allowed_handles_cidr_and_garbage():
 
 
 def test_xff_is_trusted_only_behind_proxy(monkeypatch):
-    """Адрес берётся с конца заголовка: начало подделывает сам клиент.
+    """Адрес ищется справа налево: первый публичный.
 
-    Проверено на живом Render: он дописывает настоящий IP в конец
-    X-Forwarded-For, сохраняя присланное клиентом. Если читать начало,
-    любой может выбрать себе IP и обойти лимиты и периметр админки.
+    Проверено на живом Render: в заголовке слева то, что прислал клиент,
+    правее — настоящий адрес клиента, ещё правее — внутренний адрес
+    платформы (10.29.152.133). Поэтому ни первый элемент, ни последний
+    брать нельзя.
     """
     from types import SimpleNamespace
 
     from app import netutil
 
-    # Клиент прислал 203.0.113.9, прокси дописал настоящий адрес.
-    request = SimpleNamespace(
-        headers={"x-forwarded-for": "203.0.113.9, 154.47.19.38"},
-        client=SimpleNamespace(host="10.0.0.1"),
-    )
+    def request_with(xff: str, peer: str = "10.0.0.1"):
+        return SimpleNamespace(
+            headers={"x-forwarded-for": xff},
+            client=SimpleNamespace(host=peer),
+        )
 
     monkeypatch.setattr(settings, "trust_proxy", False)
     # Без прокси заголовок — это то, что прислал клиент. Верить нельзя.
-    assert netutil.client_ip(request) == "10.0.0.1"
+    assert netutil.client_ip(request_with("203.0.113.9, 154.47.19.38")) == "10.0.0.1"
 
     monkeypatch.setattr(settings, "trust_proxy", True)
-    monkeypatch.setattr(settings, "trust_proxy_hops", 1)
-    assert netutil.client_ip(request) == "154.47.19.38"
 
-    # Один прокси, который перезаписывает заголовок (наш nginx): элемент один.
-    rewritten = SimpleNamespace(
-        headers={"x-forwarded-for": "154.47.19.38"},
-        client=SimpleNamespace(host="127.0.0.1"),
-    )
-    assert netutil.client_ip(rewritten) == "154.47.19.38"
+    # Спрятанный клиент + настоящий адрес + внутренний хоп Render.
+    assert netutil.client_ip(request_with("203.0.113.9, 154.47.19.38, 10.29.152.133")) == "154.47.19.38"
 
-    # Два прокси: «спуф, клиент, прокси1» — клиент предпоследний.
-    two_hops = SimpleNamespace(
-        headers={"x-forwarded-for": "203.0.113.9, 154.47.19.38, 10.0.0.5"},
-        client=SimpleNamespace(host="10.0.0.1"),
-    )
-    monkeypatch.setattr(settings, "trust_proxy_hops", 2)
-    assert netutil.client_ip(two_hops) == "154.47.19.38"
+    # Клиент ничего не подставлял.
+    assert netutil.client_ip(request_with("154.47.19.38, 10.29.152.133")) == "154.47.19.38"
+
+    # Наш nginx перезаписывает заголовок: элемент ровно один.
+    assert netutil.client_ip(request_with("154.47.19.38")) == "154.47.19.38"
+
+    # Только приватные адреса: отдаём последний, чтобы не оставить пустоту.
+    assert netutil.client_ip(request_with("10.1.1.1, 10.29.152.133")) == "10.29.152.133"
 
     # Мусор в заголовке не должен ронять запрос.
-    monkeypatch.setattr(settings, "trust_proxy_hops", 1)
-    broken = SimpleNamespace(
-        headers={"x-forwarded-for": " , ,"},
-        client=SimpleNamespace(host="10.0.0.1"),
-    )
-    assert netutil.client_ip(broken) == "10.0.0.1"
+    assert netutil.client_ip(request_with(" , ,")) == "10.0.0.1"
 
 
 # ---------------------------------------------------------------------------
@@ -399,15 +390,17 @@ def test_public_html_has_no_admin_link(client):
 def test_spoofed_xff_does_not_reach_the_audit_log(client, monkeypatch):
     """Сквозная проверка: подделанный X-Forwarded-For не попадает в журнал.
 
-    На живом Render прокси дописывает настоящий адрес в конец заголовка,
-    поэтому клиент может прислать любой префикс. Если бы мы читали начало,
-    в журнале оказался бы чужой IP — и лимиты по адресу обходились бы
-    сменой заголовка на каждом запросе.
+    Заголовок как его присылает Render: слева значение от клиента, дальше
+    настоящий адрес, справа внутренний хоп платформы. В журнал должен
+    попасть настоящий адрес, иначе лимиты по IP обходятся сменой заголовка
+    на каждом запросе.
     """
     monkeypatch.setattr(settings, "trust_proxy", True)
-    monkeypatch.setattr(settings, "trust_proxy_hops", 1)
 
-    client.get("/admin", headers={"x-forwarded-for": "203.0.113.9, 154.47.19.38"})
+    client.get(
+        "/admin",
+        headers={"x-forwarded-for": "203.0.113.9, 154.47.19.38, 10.29.152.133"},
+    )
 
     with SessionLocal() as db:
         row = db.scalars(select(AuditLog).order_by(AuditLog.id.desc())).first()

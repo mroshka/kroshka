@@ -18,32 +18,55 @@ IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
+def _public(value: str) -> IPAddress | None:
+    """Адрес, если он публичный. None для внутренних и служебных диапазонов."""
+    address = parse_ip(value)
+    if address is None:
+        return None
+    if address.is_private or address.is_loopback or address.is_link_local:
+        return None
+    if address.is_reserved or address.is_multicast or address.is_unspecified:
+        return None
+    return address
+
+
+# Сколько хопов просматриваем справа налево, прежде чем сдаться.
+_MAX_PROXY_HOPS = 3
+
+
 def client_ip(request: Request) -> str:
     """IP клиента.
 
     X-Forwarded-For читаем ТОЛЬКО при TRUST_PROXY=1, т.е. когда приложение
     стоит за прокси.
 
-    Берём адрес с КОНЦА заголовка, а не с начала. Причина проверена на живом
-    Render: прокси дописывает настоящий адрес клиента в конец, сохраняя то,
-    что прислал клиент. То есть заголовок выглядит как
-    «203.0.113.9, <настоящий IP>», где первый элемент подделывается одним
-    curl-запросом. Читая начало, мы позволяли выбирать себе IP произвольно,
-    а вместе с ним обходить лимиты по адресу и сетевой периметр админки.
+    Адрес ищем СПРАВА налево и берём первый публичный. Почему не первый
+    элемент и не последний — оба варианта проверены на живом Render:
 
-    `TRUST_PROXY_HOPS` — сколько прокси дописывают заголовок (по умолчанию 1).
-    Если прокси перезаписывает заголовок, как наш nginx (`$remote_addr`),
-    в нём остаётся ровно один элемент, и результат тот же.
+      * первый элемент целиком принадлежит клиенту: прислав
+        `X-Forwarded-For: 203.0.113.9`, любой выбирает себе IP, а с ним
+        обходит лимиты по адресу и периметр админки;
+      * последний элемент — внутренний адрес платформы (`10.29.152.133`),
+        по нему нельзя ни ограничивать, ни расследовать.
+
+    Настоящий адрес клиента прокси дописывает сам, и он оказывается правее
+    всего, что прислал клиент, но левее внутренних хопов. Отсюда правило:
+    идём справа налево, пропускаем приватные и служебные диапазоны, берём
+    первый публичный. Подделанное клиентом значение остаётся левее и в ответ
+    не попадает.
+
+    Ограничение: если перед приложением несколько прокси с публичными
+    адресами (CDN + сервер), вернётся адрес ближайшего — адрес CDN.
     """
     if settings.trust_proxy:
         xff = request.headers.get("x-forwarded-for")
         if xff:
             parts = [chunk.strip() for chunk in xff.split(",") if chunk.strip()]
+            for value in reversed(parts[-_MAX_PROXY_HOPS:]):
+                if _public(value) is not None:
+                    return value[:45]
             if parts:
-                hops = max(1, settings.trust_proxy_hops)
-                # -1 — последний (один прокси), -2 — предпоследний (два прокси).
-                index = -hops if len(parts) >= hops else 0
-                return parts[index][:45]
+                return parts[-1][:45]
     return (request.client.host if request.client else "")[:45]
 
 

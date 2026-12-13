@@ -30,8 +30,6 @@ services:
         value: "3.13.12"
       - key: TRUST_PROXY
         value: "1"
-      - key: TRUST_PROXY_HOPS
-        value: "1"
       - key: REQUIRE_ADMIN_2FA
         value: "true"
       # Значения ниже вводятся при создании сервиса (sync: false).
