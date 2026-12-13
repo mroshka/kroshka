@@ -1,0 +1,40 @@
+# Render Blueprint: бесплатный веб-сервис для демо-стенда «Крошки».
+#
+# Что здесь важно:
+#   * plan: free — на free-плане диск эфемерный, поэтому SQLite не годится:
+#     DATABASE_URL ведёт на внешний Postgres (Neon), он переживает рестарты.
+#   * startCommand сеет демо-стенд при каждом старте. На free-плане нет shell,
+#     запустить скрипт руками негде, а `demo_setup` идемпотентен: повторный
+#     запуск не плодит заявки, только переустанавливает демо-пароли.
+#   * ключи (SECRET_KEY, TOTP_ENCRYPTION_KEY, PII_ENCRYPTION_KEY) намеренно
+#     НЕ генерируются платформой: приложение требует ровно 32 байта после
+#     декодирования и откажется стартовать на случайной строке. Значения
+#     печатает `python -m scripts.gen_keys`.
+#   * ADMIN_PASSKEY_ONLY не задаём: passkey на стенде не привязан.
+services:
+  - type: web
+    name: kroshka
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m scripts.demo_setup --public-demo && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: APP_ENV
+        value: prod
+      - key: TRUST_PROXY
+        value: "1"
+      - key: REQUIRE_ADMIN_2FA
+        value: "true"
+      # Значения ниже вводятся при создании сервиса (sync: false).
+      - key: SECRET_KEY
+        sync: false
+      - key: TOTP_ENCRYPTION_KEY
+        sync: false
+      - key: PII_ENCRYPTION_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: TRUSTED_HOSTS
+        sync: false

@@ -7,11 +7,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /srv/bakery
 
-# Сборка argon2-cffi требует компилятор — ставим и убираем в одном слое
+# Сборка argon2-cffi требует компилятор — ставим и убираем в одном слое.
+# psycopg[binary] здесь не дублируется: драйвер уже в requirements.txt,
+# иначе pip поставит две разные версии и одна из них молча выиграет.
 COPY requirements.txt .
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential libffi-dev \
- && pip install --no-cache-dir -r requirements.txt psycopg[binary]==3.2.3 \
+ && pip install --no-cache-dir -r requirements.txt \
  && apt-get purge -y --auto-remove build-essential \
  && rm -rf /var/lib/apt/lists/*
 

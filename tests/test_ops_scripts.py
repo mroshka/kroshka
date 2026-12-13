@@ -122,3 +122,51 @@ def test_prod_ready_check_runs_and_reports() -> None:
     assert out.returncode in (0, 1), out.stderr
     assert "Итог:" in out.stdout
     assert "КРИТИЧНО" in out.stdout
+
+
+def test_gen_keys_produces_values_the_app_accepts(capsys: pytest.CaptureFixture[str]) -> None:
+    """Ключи из генератора должны проходить проверку конфига с первого раза.
+
+    Иначе человек вставит их в панель хостинга, сервис не стартует, и он
+    будет искать ошибку в коде, а не в длине строки.
+    """
+    from app.config import _decode_key
+    from scripts import gen_keys
+
+    assert gen_keys.main() == 0
+    printed = capsys.readouterr().out
+    values = {
+        line.split("=", 1)[0]: line.split("=", 1)[1]
+        for line in printed.splitlines()
+        if "=" in line and line.split("=", 1)[0] in {"SECRET_KEY", "TOTP_ENCRYPTION_KEY", "PII_ENCRYPTION_KEY"}
+    }
+
+    assert set(values) == {"SECRET_KEY", "TOTP_ENCRYPTION_KEY", "PII_ENCRYPTION_KEY"}
+    # Порог приложения: короче 43 символов — RuntimeError в проде.
+    assert len(values["SECRET_KEY"]) >= 43
+    # Ключи шифрования: ровно 32 байта после декодирования, иначе отказ старта.
+    for name in ("TOTP_ENCRYPTION_KEY", "PII_ENCRYPTION_KEY"):
+        decoded = _decode_key(values[name])
+        assert decoded is not None, name
+        assert len(decoded) == 32, name
+    # Ключи не должны совпадать: иначе один компромисс открывает оба класса данных.
+    assert len(set(values.values())) == 3
+
+
+def test_render_blueprint_has_no_committed_secrets() -> None:
+    """`render.yaml` — файл в git, значит ключей в нём быть не может."""
+    from pathlib import Path
+
+    import yaml
+
+    spec = yaml.safe_load(Path("render.yaml").read_text(encoding="utf-8"))
+    service = spec["services"][0]
+
+    assert service["plan"] == "free", "платный план в учебном стенде не нужен"
+    assert "demo_setup --public-demo" in service["startCommand"]
+    assert service["healthCheckPath"] == "/healthz"
+
+    for item in service["envVars"]:
+        if item["key"] in {"SECRET_KEY", "TOTP_ENCRYPTION_KEY", "PII_ENCRYPTION_KEY", "DATABASE_URL"}:
+            assert item.get("sync") is False, f"{item['key']} не должен иметь значения в файле"
+            assert "value" not in item, f"{item['key']} со значением — это утечка в git"
