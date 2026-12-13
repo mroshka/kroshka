@@ -161,9 +161,13 @@ class Settings:
         # домене админ-маршруты не существуют: два контура на одном процессе.
         self.admin_host: str = os.getenv("ADMIN_HOST", "").strip().lower()
         # Доверять ли X-Forwarded-For. Включать ТОЛЬКО когда приложение стоит
-        # за прокси, который сам перезаписывает заголовок (nginx/Cloudflare).
-        # Иначе клиент подделает IP и обойдёт и лимиты, и список сетей.
+        # за прокси. Адрес берётся с конца заголовка (см. netutil.client_ip):
+        # прокси дописывает настоящий адрес клиента, а начало заголовка —
+        # это то, что прислал сам клиент, и подделывается одним запросом.
         self.trust_proxy: bool = _bool("TRUST_PROXY", self.is_prod)
+        # Сколько прокси дописывают заголовок. 1 — Render, один nginx, любой
+        # одиночный прокси. 2 — если перед приложением ещё и CDN.
+        self.trust_proxy_hops: int = _int("TRUST_PROXY_HOPS", 1)
 
         # --- passkeys / WebAuthn (устойчивый к фишингу второй фактор) ---
         self.passkey_enabled: bool = _bool("PASSKEY_ENABLED", True)

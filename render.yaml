@@ -23,7 +23,14 @@ services:
     envVars:
       - key: APP_ENV
         value: prod
+      # Render по умолчанию берёт самый свежий Python, а на 3.14 SQLAlchemy
+      # 2.0.36 падает на импорте моделей: `descriptor '__getitem__' requires
+      # a 'typing.Union' object`. Держим ту версию, на которой прогнаны тесты.
+      - key: PYTHON_VERSION
+        value: "3.13.12"
       - key: TRUST_PROXY
+        value: "1"
+      - key: TRUST_PROXY_HOPS
         value: "1"
       - key: REQUIRE_ADMIN_2FA
         value: "true"

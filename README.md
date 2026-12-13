@@ -621,7 +621,7 @@ curl -s "http://127.0.0.1:8000/api/v1/products?limit=1"
 ## Тесты
 
 ```bash
-.venv/bin/python -m pytest -q      # 205 тестов, ~13 секунд
+.venv/bin/python -m pytest -q      # 208 тестов, ~13 секунд
 ```
 
 Покрыто: CSRF (три сценария), RBAC, IDOR, mass assignment, подмена цены,
@@ -683,7 +683,7 @@ bakery/
 │   ├── revoke_sessions.py   массовый отзыв сессий и устройств
 │   ├── pii_report.py    проверка, что PII в базе не лежат открыто
 │   └── dump_openapi.py  генерация openapi.json / openapi.yaml
-├── tests/               10 файлов, 205 тестов (см. раздел «Тесты»)
+├── tests/               10 файлов, 208 тестов (см. раздел «Тесты»)
 ├── deploy/              nginx.conf, Dockerfile, docker-compose, systemd unit
 ├── openapi.yaml         описание API
 ├── docs/ЗАЩИТА.md       разбор по модулям + сценарии атак

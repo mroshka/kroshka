@@ -83,7 +83,9 @@ Health Check:   /healthz
 | Переменная | Значение |
 |---|---|
 | `APP_ENV` | `prod` |
-| `TRUST_PROXY` | `1` — Render стоит перед приложением и перезаписывает `X-Forwarded-For` |
+| `TRUST_PROXY` | `1` — Render стоит перед приложением и **дописывает** `X-Forwarded-For` |
+| `TRUST_PROXY_HOPS` | `1` — адрес берётся с конца заголовка, подделанное начало не учитывается |
+| `PYTHON_VERSION` | `3.13.12` — на Python 3.14 SQLAlchemy 2.0.36 падает на импорте моделей |
 | `REQUIRE_ADMIN_2FA` | `true` |
 | `SECRET_KEY` | из `gen_keys` |
 | `TOTP_ENCRYPTION_KEY` | из `gen_keys` |
@@ -159,6 +161,7 @@ shell, и заново получить секрет можно только п�
 
 | В логе | Причина |
 |---|---|
+| `TypeError: descriptor '__getitem__' requires a 'typing.Union' object` | Render взял Python 3.14 — задайте `PYTHON_VERSION=3.13.12` |
 | `SECRET_KEY too weak` | ключ короче 43 символов — вставьте из `gen_keys` |
 | `must decode to exactly 32 bytes` | ключ не base64/hex на 32 байта |
 | `TRUSTED_HOSTS is required` | переменная не задана |
