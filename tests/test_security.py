@@ -922,3 +922,29 @@ def test_schema_compiles_for_postgres():
         assert "AUTOINCREMENT" not in ddl, f"{table.name}: {ddl}"
         for index in table.indexes:
             str(CreateIndex(index).compile(dialect=dialect))
+
+
+def test_backup_codes_go_into_script_as_json():
+    """Данные внутри <script> экранируются по правилам JS, а не HTML.
+
+    HTML-экранирование в script-блоке не работает: браузер не разбирает
+    там сущности, и `"{{ value }}"` — это конкатенация JS-кода, а не строка.
+    Поэтому массив кодов попадает в скрипт через `tojson`.
+    """
+    from pathlib import Path
+
+    source = Path("app/templates/account/2fa_codes.html").read_text(encoding="utf-8")
+    line = next(row for row in source.splitlines() if "var codes" in row)
+    assert "|tojson" in line, f"коды вставляются в JS без tojson: {line.strip()}"
+    assert '"{{' not in line
+
+
+def test_tojson_escapes_script_breakout():
+    """Сам фильтр: `</script>` не должен закрывать блок."""
+    from app.templating import templates
+
+    rendered = templates.env.from_string("var codes = {{ codes|tojson }};").render(
+        codes=["</script><script>alert(1)</script>", "A1B2-C3D4"]
+    )
+    assert "</script>" not in rendered
+    assert "\\u003c" in rendered.lower() or "\u003c" in rendered.lower()

@@ -61,7 +61,11 @@
      Кнопка собирает .txt целиком на клиенте — коды не уходят на сервер повторно. #}
   <script nonce="{{ csp_nonce }}">
   (function () {
-    var codes = [{% for c in codes %}"{{ c }}"{% if not loop.last %}, {% endif %}{% endfor %}];
+    {# tojson, а не "{{ c }}": внутри <script> HTML-экранирование не работает —
+       там свои правила, и строка собирается как JS-код. Коды сегодня
+       генерирует приложение (A1B2-C3D4), но полагаться на это нельзя:
+       tojson экранирует <, >, &, ' и " под JS, а не под HTML. #}
+    var codes = {{ codes|tojson }};
     var btn = document.getElementById('download-codes');
     if (!btn) return;
 
