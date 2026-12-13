@@ -23,6 +23,7 @@
     .venv/bin/python -m scripts.demo_setup
     .venv/bin/python -m scripts.demo_setup --no-2fa     # вход без кода
     .venv/bin/python -m scripts.demo_setup --reset      # снести демо-данные и собрать заново
+    .venv/bin/python -m scripts.demo_setup --public-demo  # на хостинге: стенд для проверяющего
 """
 from __future__ import annotations
 
@@ -226,11 +227,27 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Демонстрационный стенд «Крошка»")
     parser.add_argument("--no-2fa", action="store_true", help="не включать второй фактор админу")
     parser.add_argument("--reset", action="store_true", help="снести демо-данные и собрать заново")
+    parser.add_argument(
+        "--public-demo",
+        action="store_true",
+        help="разрешить запуск при APP_ENV=prod (публичный демо-стенд, пароли опубликованы)",
+    )
     args = parser.parse_args()
 
-    if settings.is_prod:
-        print("APP_ENV=prod: демо-стенд с известными паролями здесь недопустим", file=sys.stderr)
+    # На хостинге стенд нужен проверяющему, поэтому запуск в prod разрешён,
+    # но только явным флагом: случайно поднять публичные пароли на боевом
+    # сервере нельзя, а осознанно — можно, с предупреждением.
+    if settings.is_prod and not args.public_demo:
+        print(
+            "APP_ENV=prod: демо-стенд с известными паролями здесь недопустим.\n"
+            "Если это публичный демонстрационный стенд для проверяющего — "
+            "добавьте --public-demo.",
+            file=sys.stderr,
+        )
         return 2
+    if settings.is_prod:
+        print("ВНИМАНИЕ: APP_ENV=prod и --public-demo — пароли будут опубликованы.")
+        print("Это стенд для показа, а не для реальной эксплуатации.\n")
 
     admin_email = normalize_email(os.getenv("DEMO_ADMIN_EMAIL", "").strip() or DEMO_ADMIN_EMAIL)
     guest_email = normalize_email(os.getenv("DEMO_GUEST_EMAIL", "").strip() or DEMO_GUEST_EMAIL)

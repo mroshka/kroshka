@@ -88,6 +88,25 @@ _LIGHT_MIGRATIONS: dict[str, dict[str, str]] = {
     },
 }
 
+# Тот же DDL, но в терминах PostgreSQL: `DEFAULT 0` для BOOLEAN и тип DATETIME
+# там не существуют. На чистой базе эти ALTER не выполняются вообще (create_all
+# создаёт всё правильно), но «работает, пока не понадобится» — это не работает.
+_PG_DDL = {
+    "BOOLEAN DEFAULT 0 NOT NULL": "BOOLEAN DEFAULT FALSE NOT NULL",
+    "BOOLEAN DEFAULT 1 NOT NULL": "BOOLEAN DEFAULT TRUE NOT NULL",
+    "DATETIME": "TIMESTAMP",
+}
+
+
+def _ddl(ddl: str, *, sqlite: bool | None = None) -> str:
+    """DDL под текущую СУБД. SQLite — как есть, Postgres — переведённый.
+
+    Параметр `sqlite` нужен тестам: иначе пришлось бы подменять настройки
+    приложения целиком ради проверки одной строки.
+    """
+    is_sqlite = settings.is_sqlite if sqlite is None else sqlite
+    return ddl if is_sqlite else _PG_DDL.get(ddl, ddl)
+
 
 def _apply_light_migrations() -> None:
     from sqlalchemy import inspect, text
@@ -101,7 +120,7 @@ def _apply_light_migrations() -> None:
             present = {c["name"] for c in inspector.get_columns(table)}
             for name, ddl in columns.items():
                 if name not in present:
-                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {_ddl(ddl)}"))
 
         # twofa_method больше не используется: резервные коды перестали быть
         # самостоятельным способом входа. Колонку убираем, если СУБД позволяет.

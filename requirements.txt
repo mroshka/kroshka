@@ -14,5 +14,8 @@ webauthn==3.0.1
 pytest==8.3.4
 httpx==0.28.1
 pyyaml>=6.0        # только для генерации openapi.yaml (scripts/dump_openapi.py)
-# для продакшена с PostgreSQL (раскомментировать)
-# psycopg[binary]==3.2.3
+# драйвер PostgreSQL: нужен, если DATABASE_URL указывает на Postgres
+# (хостинг без постоянного диска — Render/Neon, VPS с Postgres).
+# Для локального SQLite не используется, но ставится вместе со всеми:
+# одна сборка окружения на все варианты.
+psycopg[binary]==3.3.10

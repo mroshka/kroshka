@@ -871,3 +871,54 @@ def test_orders_are_rate_limited_per_user(client):
         )
     assert codes[:10] == [303] * 10, codes
     assert codes[10] == 429, f"лимит не сработал: {codes[-1]}"
+
+
+# ---------------------------------------------------------------------------
+# 10. Переносимость схемы: Postgres не должен падать на SQLite-DDL
+# ---------------------------------------------------------------------------
+def test_light_migration_ddl_is_translated_for_postgres():
+    """`DEFAULT 0` для BOOLEAN и тип DATETIME в Postgres не существуют.
+
+    На чистой базе эти ALTER не выполняются (create_all создаёт всё правильно),
+    но полагаться на «пока не понадобится» нельзя: при переезде на Postgres
+    со старой базой миграция должна быть валидной.
+    """
+    from app.db import _LIGHT_MIGRATIONS, _ddl
+
+    assert _ddl("BOOLEAN DEFAULT 0 NOT NULL", sqlite=True) == "BOOLEAN DEFAULT 0 NOT NULL"
+    assert _ddl("BOOLEAN DEFAULT 0 NOT NULL", sqlite=False) == "BOOLEAN DEFAULT FALSE NOT NULL"
+    assert _ddl("BOOLEAN DEFAULT 1 NOT NULL", sqlite=False) == "BOOLEAN DEFAULT TRUE NOT NULL"
+    assert _ddl("DATETIME", sqlite=False) == "TIMESTAMP"
+    # Всё остальное не трогаем: VARCHAR/INTEGER переносимы как есть.
+    assert _ddl("VARCHAR(64) DEFAULT '' NOT NULL", sqlite=False) == "VARCHAR(64) DEFAULT '' NOT NULL"
+
+    # Ни один DDL из набора не должен остаться SQLite-специфичным.
+    for columns in _LIGHT_MIGRATIONS.values():
+        for ddl in columns.values():
+            translated = _ddl(ddl, sqlite=False)
+            assert "DATETIME" not in translated, translated
+            assert "DEFAULT 0" not in translated, translated
+            assert "DEFAULT 1" not in translated, translated
+
+
+def test_schema_compiles_for_postgres():
+    """Вся схема должна собираться в DDL для Postgres без ошибок.
+
+    Живого сервера в тестах нет, но компиляция ловит именно то, что ломается
+    при переезде: SQLite-специфичные типы и DEFAULT в определении таблиц.
+    """
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateIndex, CreateTable
+
+    from app.models import Base
+
+    dialect = postgresql.dialect()
+    tables = list(Base.metadata.sorted_tables)
+    assert len(tables) >= 10, f"таблиц подозрительно мало: {len(tables)}"
+
+    for table in tables:
+        ddl = str(CreateTable(table).compile(dialect=dialect))
+        assert "DATETIME" not in ddl, f"{table.name}: {ddl}"
+        assert "AUTOINCREMENT" not in ddl, f"{table.name}: {ddl}"
+        for index in table.indexes:
+            str(CreateIndex(index).compile(dialect=dialect))
