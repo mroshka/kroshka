@@ -175,9 +175,19 @@ async def login(
 
     prune_attempts(db)
 
+    # Третий ключ — общий на весь сайт. Лимит по IP на хостинге ненадёжен:
+    # прокси подставляет адрес своего edge-узла, и он меняется от запроса
+    # к запросу, поэтому счётчик по адресу размазывается и не срабатывает.
+    # Глобальный порог закрывает именно перебор по многим аккаунтам.
+    all_key = attempt_key("all", "login")
+
     retry = throttle_retry_after(
         db,
-        [(ip_key, max_ip), (acct_key, max_acct)],
+        [
+            (ip_key, max_ip),
+            (acct_key, max_acct),
+            (all_key, settings.login_max_failed_global),
+        ],
         settings.login_window_minutes,
     )
     if retry:
@@ -206,6 +216,7 @@ async def login(
     if authed is None:
         record_attempt(db, ip_key)
         record_attempt(db, acct_key)
+        record_attempt(db, all_key)
         if user is not None:
             user.failed_logins += 1
             if user.failed_logins >= max_acct:

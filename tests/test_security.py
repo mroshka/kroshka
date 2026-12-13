@@ -948,3 +948,41 @@ def test_tojson_escapes_script_breakout():
     )
     assert "</script>" not in rendered
     assert "\\u003c" in rendered.lower() or "\u003c" in rendered.lower()
+
+
+def test_global_login_cap_survives_ip_and_account_fragmentation(client, monkeypatch):
+    """Перебор по многим аккаунтам с разных «IP» должен упираться в общий порог.
+
+    На хостинге реальный адрес клиента недоступен: прокси подставляет адрес
+    своего edge-узла, и он меняется от запроса к запросу. Поэтому лимит по IP
+    размазывается по ключам, а лимит по аккаунту не видит перебор, когда
+    каждый запрос идёт в новый аккаунт. Общий счётчик закрывает обе дыры.
+    """
+    from app.auth import attempt_key
+
+    monkeypatch.setattr(settings, "login_max_failed_global", 6)
+    monkeypatch.setattr(settings, "trust_proxy", True)
+
+    codes = []
+    for i in range(7):
+        token = csrf(client, "/login")
+        codes.append(
+            client.post(
+                "/login",
+                data={"csrf_token": token, "email": f"spray{i}@example.com", "password": "WrongPass123"},
+                # каждый запрос как будто с нового edge-узла
+                headers={"x-forwarded-for": f"104.23.{i}.{i}"},
+                follow_redirects=False,
+            ).status_code
+        )
+
+    assert codes[-1] == 429, f"общий порог не сработал: {codes}"
+    assert codes[:6].count(429) == 0, f"сработал слишком рано: {codes}"
+
+    # Ключ общий, а не по адресу или аккаунту.
+    from app.db import SessionLocal
+    from app.models import LoginAttempt
+
+    with SessionLocal() as db:
+        keys = {row.key for row in db.scalars(select(LoginAttempt)).all()}
+    assert attempt_key("all", "login") in keys

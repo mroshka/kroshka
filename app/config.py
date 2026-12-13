@@ -216,6 +216,14 @@ class Settings:
         # --- лимиты ---
         self.login_max_per_account: int = _int("LOGIN_MAX_PER_ACCOUNT", 5)
         self.login_max_per_ip: int = _int("LOGIN_MAX_PER_IP", 20)
+        # Общий счётчик неудачных входов на весь сайт. Нужен там, где реальный
+        # IP клиента недоступен: на PaaS прокси подставляет адрес своего
+        # edge-узла, и он меняется от запроса к запросу, поэтому лимит по IP
+        # размазывается по разным ключам и не срабатывает. Глобальный порог
+        # от IP не зависит вообще.
+        # Цена: серия неудач блокирует вход всем на окно лимита. Для стенда
+        # это приемлемо, для боевого сайта рядом нужен CAPTCHA.
+        self.login_max_failed_global: int = _int("LOGIN_MAX_FAILED_GLOBAL", 40)
         self.login_window_minutes: int = _int("LOGIN_WINDOW_MINUTES", 15)
         self.lockout_minutes: int = _int("LOCKOUT_MINUTES", 15)
         self.register_max_per_ip: int = _int("REGISTER_MAX_PER_IP", 5)
