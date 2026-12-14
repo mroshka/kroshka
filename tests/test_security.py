@@ -986,3 +986,36 @@ def test_global_login_cap_survives_ip_and_account_fragmentation(client, monkeypa
     with SessionLocal() as db:
         keys = {row.key for row in db.scalars(select(LoginAttempt)).all()}
     assert attempt_key("all", "login") in keys
+
+
+def test_forms_with_secrets_never_use_get():
+    """Форма без method отправляется GET — и пароль уезжает в адресную строку.
+
+    Так и случилось на странице passkeys: `<form>` без `method` отправляла
+    пароль в query string, а оттуда он попадает в историю браузера, логи
+    прокси и заголовок Referer. Фильтры в админке (`method="get"`) — это
+    нормально, поэтому правило узкое: GET допустим только там, где нет
+    полей с секретами.
+    """
+    import re
+    from pathlib import Path
+
+    comment = re.compile(r"\{#.*?#\}", re.S)
+    form = re.compile(r"<form\b[^>]*>(.*?)</form>", re.S | re.I)
+    bad = []
+
+    for path in sorted(Path("app/templates").rglob("*.html")):
+        html = comment.sub("", path.read_text(encoding="utf-8"))
+        for match in form.finditer(html):
+            opening = match.group(0)[: match.group(0).index(">") + 1]
+            body = match.group(1).lower()
+            has_secret = 'type="password"' in body or 'name="password"' in body
+            has_named_fields = "name=" in body
+            method = re.search(r'method\s*=\s*["\']([a-z]+)["\']', opening, re.I)
+
+            if has_secret and (method is None or method.group(1).lower() != "post"):
+                bad.append(f"{path}: форма с паролем не POST → {opening.strip()[:80]}")
+            elif method is None and has_named_fields:
+                bad.append(f"{path}: форма без method (уйдёт GET) → {opening.strip()[:80]}")
+
+    assert not bad, "данные уйдут в URL:\n" + "\n".join(bad)

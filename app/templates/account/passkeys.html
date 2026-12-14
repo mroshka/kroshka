@@ -100,7 +100,10 @@
     иметь возможности подложить свой ключ. Название ключа подставится само
     (браузер и ОС).
   </p>
-  <form id="passkey-add-form" autocomplete="off">
+  {# Не <form>: у элемента без method браузер по Enter отправляет GET,
+     и пароль оказывается в адресной строке, в истории и в логах прокси.
+     Скрипт ниже читает поле по id, форма ему не нужна. #}
+  <div class="passkey-add" autocomplete="off">
     <label>Пароль
       <input type="password" id="passkey-password" name="password" maxlength="256"
              autocomplete="current-password" placeholder="подтвердите пароль">
@@ -110,7 +113,7 @@
       <span class="muted small">({{ passkeys|length }} из {{ max_passkeys }})</span>
     </button>
     <p class="muted small" id="passkey-note" hidden></p>
-  </form>
+  </div>
 </section>
 
 <section class="panel">
