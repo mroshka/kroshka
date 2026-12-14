@@ -597,3 +597,38 @@ def test_security_log_keeps_ip_and_user_agent(client):
         assert row.ip_address
         assert row.user_agent
         assert row.created_at is not None
+
+
+def test_demo_setup_keeps_totp_secret_between_runs(tmp_path, monkeypatch):
+    """Перезапуск стенда не должен ломать уже привязанный аутентификатор.
+
+    Стенд в Render перезапускается при каждом деплое и просыпается после
+    простоя — каждый раз выполняется demo_setup. Если бы он выпускал новый
+    секрет, коды в телефоне проверяющего переставали бы подходить после
+    любой пересборки.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app import crypto
+    from app.db import Base
+    from app.models import User
+    from scripts import demo_setup
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'demo.db'}")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine, expire_on_commit=False)
+
+    def run_once() -> str:
+        with session() as db:
+            admin = demo_setup.upsert_admin(db, "admin@bakery.local", "Kroshka-Demo-2026")
+            db.flush()
+            secret = demo_setup.enable_totp(db, admin)
+            db.commit()
+            stored = db.get(User, admin.id).totp_secret
+        assert crypto.decrypt_secret(stored, str(admin.id)) == secret
+        return secret
+
+    first = run_once()
+    second = run_once()
+    assert first == second, "секрет сменился при повторном запуске стенда"

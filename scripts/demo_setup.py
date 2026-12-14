@@ -84,13 +84,26 @@ def _password(name: str, default: str, email: str) -> str:
     return value
 
 
-def enable_totp(db, user: User) -> str:
+def enable_totp(db, user: User, *, reuse: bool = True) -> str:
     """Включает TOTP напрямую в БД и возвращает открытый секрет.
 
     Через HTTP это делает мастер настройки, но проверяющему нужен готовый
     стенд: он не должен проходить мастер, чтобы просто войти. Резервные коды
     выпускаются так же, как в мастере — Argon2id-хеши, не открытый текст.
+
+    Секрет по умолчанию **переиспользуется**: стенд перезапускается при каждом
+    деплое, и новый секрет каждый раз ломал бы уже привязанный аутентификатор
+    у того, кто его добавил. Новый секрет — только для чистого аккаунта или
+    после `--reset`. Резервные коды по той же причине не перевыпускаются.
     """
+    if reuse and user.totp_secret:
+        existing = crypto.decrypt_secret(user.totp_secret, str(user.id))
+        if existing:
+            user.totp_enabled = True
+            if user.totp_confirmed_at is None:
+                user.totp_confirmed_at = utcnow()
+            return existing
+
     secret = twofa.new_secret()
     user.totp_secret = crypto.encrypt_secret(secret, str(user.id))
     user.totp_enabled = True
