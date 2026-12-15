@@ -1,0 +1,21 @@
+version: 2
+
+# Автообновление зависимостей: PR раз в неделю с новыми версиями.
+# Сейчас уязвимостей нет (OSV: 0), но без автообновления это состояние
+# живёт до следующей CVE.
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "ci"

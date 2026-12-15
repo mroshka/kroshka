@@ -1,0 +1,60 @@
+name: health
+
+# Мониторинг доступности: раз в 15 минут дёргаем /healthz.
+# При сбое открывается issue (и GitHub пришлёт письмо владельцу репозитория),
+# при восстановлении — закрывается. Секретов не требует.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Проверка /healthz
+        id: probe
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 https://kroshka.onrender.com/healthz || echo 000)
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "HTTP $code"
+          test "$code" = "200"
+
+      - name: Открыть issue при сбое
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const label = "monitoring";
+            const { data: open } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo, state: "open", labels: label,
+            });
+            if (open.length) return;
+            await github.rest.issues.create({
+              owner: context.repo.owner, repo: context.repo.repo,
+              title: "Сайт не отвечает на /healthz",
+              labels: [label],
+              body: "Автопроверка " + new Date().toISOString() + " получила код " +
+                    (process.env.CODE || "не 200") + ".\n\nСайт: https://kroshka.onrender.com/healthz",
+            });
+
+      - name: Закрыть issue при восстановлении
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: open } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo, state: "open", labels: "monitoring",
+            });
+            for (const issue of open) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner, repo: context.repo.repo, issue_number: issue.number,
+                body: "Сайт снова отвечает 200. Закрываю.",
+              });
+              await github.rest.issues.update({
+                owner: context.repo.owner, repo: context.repo.repo, issue_number: issue.number, state: "closed",
+              });
+            }

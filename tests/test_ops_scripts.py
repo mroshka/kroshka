@@ -170,3 +170,19 @@ def test_render_blueprint_has_no_committed_secrets() -> None:
         if item["key"] in {"SECRET_KEY", "TOTP_ENCRYPTION_KEY", "PII_ENCRYPTION_KEY", "DATABASE_URL"}:
             assert item.get("sync") is False, f"{item['key']} не должен иметь значения в файле"
             assert "value" not in item, f"{item['key']} со значением — это утечка в git"
+
+
+def test_security_score_counts_only_applicable_checks():
+    """Методика 7К: оценка контура — доля пройденных применимых проверок."""
+    from scripts.security_score import CONTOURS, Audit
+
+    assert len(CONTOURS) == 7
+
+    audit = Audit(base="https://example.test")
+    audit.add("К1", "пройдена", True)
+    audit.add("К1", "провалена", False)
+    audit.add("К1", "неприменима", None)
+
+    rows = audit.score()
+    k1 = next(row for row in rows if row[0] == "К1")
+    assert k1[2] == 2 and k1[3] == 1 and k1[4] == 5.0
