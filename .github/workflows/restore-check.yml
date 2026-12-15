@@ -1,0 +1,66 @@
+name: restore-check
+
+# Учебная тревога: берём последний бэкап, расшифровываем, разворачиваем
+# во временную базу kroshka_restore_test и сверяем, что данные на месте.
+# Временная база удаляется в конце. Запускается вручную (Run workflow).
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Скачать последний успешный бэкап
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RUN_ID=$(gh api "repos/${{ github.repository }}/actions/workflows/backup.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id')
+          echo "последний бэкап: run $RUN_ID"
+          ART_ID=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[0].id')
+          echo "артефакт: $ART_ID"
+          gh api "repos/${{ github.repository }}/actions/artifacts/$ART_ID/zip" > backup.zip
+          unzip -o backup.zip
+          ls -lh backup.sql.gz.enc
+
+      - name: Расшифровать и распаковать
+        env:
+          KEY: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in backup.sql.gz.enc | gunzip > dump.sql
+          ls -lh dump.sql
+
+      - name: Развернуть во временную базу и сверить
+        env:
+          DB: ${{ secrets.BACKUP_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          URL="${DB/postgresql+psycopg:/postgresql:}"
+          TMP_URL=$(printf '%s' "$URL" | sed 's#/neondb?#/kroshka_restore_test?#')
+          ADMIN_URL=$(printf '%s' "$URL" | sed 's#/neondb?#/postgres?#')
+          PSQL="docker run --rm -i postgres:18-alpine psql"
+
+          $PSQL "$ADMIN_URL" -c "DROP DATABASE IF EXISTS kroshka_restore_test" >/dev/null
+          $PSQL "$ADMIN_URL" -c "CREATE DATABASE kroshka_restore_test" >/dev/null
+          echo "временная база создана"
+
+          $PSQL "$TMP_URL" -q < dump.sql >/dev/null
+          echo "дамп залит"
+
+          $PSQL "$TMP_URL" -tAc "SELECT 'products='||count(*) FROM products" || true
+          $PSQL "$TMP_URL" -tAc "SELECT 'users='||count(*) FROM users" || true
+          $PSQL "$TMP_URL" -tAc "SELECT 'orders='||count(*) FROM orders" || true
+
+          PRODUCTS=$($PSQL "$TMP_URL" -tAc "SELECT count(*) FROM products")
+          USERS=$($PSQL "$TMP_URL" -tAc "SELECT count(*) FROM users")
+          test "$PRODUCTS" -ge 10
+          test "$USERS" -ge 2
+          echo "проверка пройдена: товаров $PRODUCTS, пользователей $USERS"
+
+          $PSQL "$ADMIN_URL" -c "DROP DATABASE kroshka_restore_test" >/dev/null
+          echo "временная база удалена"
