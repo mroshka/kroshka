@@ -599,23 +599,31 @@ def test_security_log_keeps_ip_and_user_agent(client):
         assert row.created_at is not None
 
 
-def test_demo_setup_keeps_totp_secret_between_runs(tmp_path, monkeypatch):
+def test_demo_setup_keeps_totp_secret_between_runs():
     """Перезапуск стенда не должен ломать уже привязанный аутентификатор.
 
     Стенд в Render перезапускается при каждом деплое и просыпается после
     простоя — каждый раз выполняется demo_setup. Если бы он выпускал новый
     секрет, коды в телефоне проверяющего переставали бы подходить после
     любой пересборки.
+
+    База в памяти, а не в tmp_path: тест не должен зависеть от файловой
+    системы и прав на временный каталог.
     """
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
 
     from app import crypto
     from app.db import Base
     from app.models import User
     from scripts import demo_setup
 
-    engine = create_engine(f"sqlite:///{tmp_path / 'demo.db'}")
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)
 
