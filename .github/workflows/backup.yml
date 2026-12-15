@@ -23,9 +23,12 @@ jobs:
           DB: ${{ secrets.BACKUP_DATABASE_URL }}
           KEY: ${{ secrets.BACKUP_PASSPHRASE }}
         run: |
+          # Печатаем только «задан / не задан», без значений: по логу видно,
+          # какого именно секрета не хватает.
+          [ -n "$DB" ] && echo "BACKUP_DATABASE_URL: задан" || echo "BACKUP_DATABASE_URL: НЕ ЗАДАН"
+          [ -n "$KEY" ] && echo "BACKUP_PASSPHRASE: задан" || echo "BACKUP_PASSPHRASE: НЕ ЗАДАН"
           if [ -z "$DB" ] || [ -z "$KEY" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Секреты BACKUP_DATABASE_URL / BACKUP_PASSPHRASE не заданы — пропускаю."
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
