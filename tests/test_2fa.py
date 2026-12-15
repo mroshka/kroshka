@@ -640,3 +640,43 @@ def test_demo_setup_keeps_totp_secret_between_runs():
     first = run_once()
     second = run_once()
     assert first == second, "секрет сменился при повторном запуске стенда"
+
+
+def test_demo_setup_does_not_reset_admin_password_on_restart():
+    """Перезапуск стенда не должен возвращать опубликованный демо-пароль.
+
+    demo_setup выполняется при каждом старте сервиса. Если бы он каждый раз
+    переустанавливал пароль админа, то смена пароля на стенде не имела бы
+    смысла: после любого рестарта снова действовал бы пароль из README.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.auth import authenticate
+    from app.db import Base
+    from scripts import demo_setup
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine, expire_on_commit=False)
+
+    with session() as db:
+        demo_setup.upsert_admin(db, "admin@bakery.local", "Kroshka-Demo-2026")
+        db.commit()
+
+    # Оператор сменил пароль в базе (как это делает скрипт смены пароля).
+    from app.security import hash_password
+    from app.auth import find_user_by_email
+
+    with session() as db:
+        admin = find_user_by_email(db, "admin@bakery.local")
+        admin.password_hash = hash_password("New-Strong-Password-1234567890")
+        db.commit()
+
+    # Сервис перезапустился: demo_setup прошёл ещё раз с демо-паролем.
+    with session() as db:
+        demo_setup.upsert_admin(db, "admin@bakery.local", "Kroshka-Demo-2026", reset_password=False)
+        db.commit()
+        assert authenticate(db, "admin@bakery.local", "New-Strong-Password-1234567890") is not None
+        assert authenticate(db, "admin@bakery.local", "Kroshka-Demo-2026") is None

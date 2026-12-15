@@ -55,11 +55,17 @@ LEGACY_SLUGS = (
 )
 
 
-def upsert_admin(db, email: str, password: str) -> User:
+def upsert_admin(db, email: str, password: str, *, reset_password: bool = True) -> User:
     """Создаёт админа или обновляет существующего: роль, активность, пароль.
 
     Вынесено из `main`, чтобы этим пользовался и `scripts.demo_setup`
     (демо-стенд одной командой), и не приходилось дублировать логику.
+
+    reset_password=False — пароль существующего админа не трогаем. Это нужно
+    демо-стенду: он перезапускается при каждом деплое, и если бы пароль
+    переустанавливался на каждом старте, то опубликованный в README пароль
+    снова становился бы действующим после любого рестарта. Тогда смена
+    пароля на стенде не имела бы смысла.
     """
     user = find_user_by_email(db, email)
     if user is None:
@@ -76,7 +82,10 @@ def upsert_admin(db, email: str, password: str) -> User:
 
     user.role = "admin"
     user.is_active = True
-    user.password_hash = hash_password(password)
+    if reset_password:
+        user.password_hash = hash_password(password)
+    else:
+        print(f"админ {email} уже есть — пароль оставлен как есть")
     # Блокировка могла остаться от чужого перебора — иначе «свежий» пароль
     # не поможет, а причина будет непонятна.
     user.failed_logins = 0

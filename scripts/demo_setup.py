@@ -278,7 +278,9 @@ def main() -> int:
             db.commit()
 
         upsert_menu(db)
-        admin = upsert_admin(db, admin_email, admin_password)
+        # Пароль существующего админа не переустанавливаем: иначе любой
+        # перезапуск стенда возвращал бы опубликованный демо-пароль.
+        admin = upsert_admin(db, admin_email, admin_password, reset_password=args.reset)
         db.flush()
         if args.no_2fa:
             admin.totp_enabled = False
