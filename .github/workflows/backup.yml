@@ -1,0 +1,52 @@
+name: backup
+
+# Ежедневный дамп базы: pg_dump → gzip → AES-256 → артефакт на 30 дней.
+# Нужны два секрета репозитория (Settings → Secrets → Actions):
+#   BACKUP_DATABASE_URL — строка подключения владельца базы (postgresql+psycopg://...)
+#   BACKUP_PASSPHRASE   — пароль шифрования (длинный, случайный)
+# Без них шаг молча пропускается: падать из-за нехватки секретов не нужно.
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Проверка секретов
+        id: pre
+        env:
+          DB: ${{ secrets.BACKUP_DATABASE_URL }}
+          KEY: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$DB" ] || [ -z "$KEY" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Секреты BACKUP_DATABASE_URL / BACKUP_PASSPHRASE не заданы — пропускаю."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Дамп, сжатие, шифрование
+        if: steps.pre.outputs.skip != 'true'
+        env:
+          DB: ${{ secrets.BACKUP_DATABASE_URL }}
+          KEY: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          URL="${DB/postgresql+psycopg:/postgresql:}"
+          docker run --rm postgres:18-alpine pg_dump --no-owner --no-privileges "$URL" \
+            | gzip -9 \
+            | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:KEY -out backup.sql.gz.enc
+          ls -lh backup.sql.gz.enc
+
+      - name: Загрузить артефакт
+        if: steps.pre.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backup-${{ github.run_number }}
+          path: backup.sql.gz.enc
+          retention-days: 30
