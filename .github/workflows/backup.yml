@@ -46,6 +46,17 @@ jobs:
             | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:KEY -out backup.sql.gz.enc
           ls -lh backup.sql.gz.enc
 
+      - name: "Проверка: дамп расшифровывается и содержит таблицы"
+        if: steps.pre.outputs.skip != 'true'
+        env:
+          KEY: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          tables=$(openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in backup.sql.gz.enc \
+            | gunzip | grep -c "^CREATE TABLE" || true)
+          echo "таблиц в дампе: $tables"
+          test "$tables" -ge 5
+
       - name: Загрузить артефакт
         if: steps.pre.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
