@@ -53,3 +53,4 @@ tools/cloudflared
 logs/tunnel-links.log
 
 # файл-ярлык ссылки на Рабочем столе
+.stand.env
