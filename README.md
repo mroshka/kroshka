@@ -20,6 +20,7 @@ Full-stack сайт пекарни: витрина с оформлением з�
 |---|---|
 | **Сайт (витрина)** | **https://kroshka.onrender.com/** |
 | **Вход** | **https://kroshka.onrender.com/login** |
+| **Админ-панель** | `/admin/` — открывается после входа через `/login` (без входа отдаёт 404) |
 | JSON API | https://kroshka.onrender.com/api/v1/products |
 | Проверка живости | https://kroshka.onrender.com/healthz |
 
@@ -34,6 +35,7 @@ Full-stack сайт пекарни: витрина с оформлением з�
 | Вход | http://127.0.0.1:8000/login |
 | Регистрация | http://127.0.0.1:8000/register |
 | Личный кабинет | http://127.0.0.1:8000/account |
+| Админ-панель | http://127.0.0.1:8000/admin (после входа через `/login`) |
 | JSON API | http://127.0.0.1:8000/api/v1/products |
 | Проверка живости | http://127.0.0.1:8000/healthz |
 | Описание API | [`openapi.yaml`](openapi.yaml) / [`openapi.json`](openapi.json) |
