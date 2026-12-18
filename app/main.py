@@ -42,16 +42,15 @@ app = FastAPI(
 app.state.admin_base = settings.admin_base
 
 # Порядок: последний добавленный middleware — самый внешний.
-# BodyLimit снаружи всех: тело запроса отбрасывается до разбора форм,
-# чтобы «залил 50 МБ» не съедало память даже на этапе парсинга.
-# Admin Shield ставим ПЕРВЫМ по порядку добавления, чтобы он оказался
-# внутренним: сначала отсекаются слишком большие тела и проверяется Host,
-# и только потом honeypot/бан/замок. Ответы щита при этом уже получают
-# заголовки безопасности.
+# BodyLimit находится снаружи роутинга и отбрасывает тело до разбора форм,
+# чтобы «залил 50 МБ» не съедало память даже на этапе парсинга. При этом
+# SecurityHeaders стоит снаружи BodyLimit: даже ранний ответ 413 получает CSP,
+# nosniff и HSTS. Admin Shield — внутренним: сначала лимит тела и Host, затем
+# honeypot/бан/замок; его ответы тоже проходят через заголовки безопасности.
 app.add_middleware(AdminShieldMiddleware)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
-app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
+app.add_middleware(SecurityHeadersMiddleware)
 # Сжатие текста и кэш статики — самым внешним: тогда сжимаются и ответы
 # щита (404 на чужой адрес), и страницы, и CSS.
 app.add_middleware(PerfMiddleware)

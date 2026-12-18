@@ -186,3 +186,17 @@ def test_security_score_counts_only_applicable_checks():
     rows = audit.score()
     k1 = next(row for row in rows if row[0] == "К1")
     assert k1[2] == 2 and k1[3] == 1 and k1[4] == 5.0
+    assert audit.overall() == 5.0
+
+
+def test_security_score_does_not_treat_unmeasured_contour_as_failure():
+    """Нет учётных данных — контур не измерен, а не получил ноль."""
+    from scripts.security_score import Audit
+
+    audit = Audit(base="https://example.test")
+    audit.add("К1", "нужен вход", None)
+    audit.add("К1", "ещё одна пропущенная", None)
+    audit.add("К2", "доступ закрыт", True)
+
+    assert audit.overall() == 10.0
+    assert Audit(base="https://example.test").overall() == 0.0

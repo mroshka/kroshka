@@ -159,8 +159,14 @@ def test_trusted_device_records_label_and_audit(client):
     assert len(devices) == 1
     assert devices[0].label_plain == "Chrome · macOS"
 
-    # Вход с доверенного устройства — отдельное событие в обоих журналах.
-    login(client, EMAIL, USER_PASSWORD)
+    # Вход с того же отпечатка — отдельное событие в обоих журналах.
+    token = csrf(client, "/login")
+    client.post(
+        "/login",
+        data={"email": EMAIL, "password": USER_PASSWORD, "csrf_token": token},
+        headers={"user-agent": CHROME_MAC},
+        follow_redirects=False,
+    )
 
     with SessionLocal() as session:
         audit_events = [row.event for row in session.scalars(select(AuditLog)).all()]
@@ -201,6 +207,24 @@ def test_tampered_token_is_rejected(client):
     assert r.headers["location"].startswith("/login/2fa")
 
 
+def test_trusted_cookie_does_not_bypass_2fa_on_another_browser(client):
+    """Украденная cookie без того же отпечатка браузера не пропускает второй фактор."""
+    make_user(EMAIL)
+    secret = _enable_2fa(client)
+    _trust_device(client, secret, headers={"user-agent": CHROME_MAC, "accept-language": "ru-RU"})
+    assert _guard_cookie(client)
+
+    token = csrf(client, "/login")
+    r = client.post(
+        "/login",
+        data={"email": EMAIL, "password": USER_PASSWORD, "csrf_token": token},
+        headers={"user-agent": "Another browser", "accept-language": "en-US"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/login/2fa")
+
+
 def test_unknown_device_id_is_rejected(client):
     make_user(EMAIL)
     _enable_2fa(client)
@@ -238,7 +262,7 @@ def test_guard_page_lists_devices(client):
     secret = _enable_2fa(client)
     _trust_device(client, secret, headers={"user-agent": CHROME_MAC})
 
-    login(client, EMAIL, USER_PASSWORD)  # доверенное устройство: без кода
+    login(client, EMAIL, USER_PASSWORD, headers={"user-agent": CHROME_MAC})  # тот же браузер: без кода
     html = client.get("/account/guard").text
 
     assert "Chrome · macOS" in html

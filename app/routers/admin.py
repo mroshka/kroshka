@@ -15,7 +15,16 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from .. import admin_shield
-from ..auth import audit, authenticate, flash, grant_sudo, revoke_all_user_sessions
+from ..auth import (
+    audit,
+    authenticate,
+    clear_sensitive_failures,
+    enforce_sensitive_rate_limit,
+    flash,
+    grant_sudo,
+    note_sensitive_failure,
+    revoke_all_user_sessions,
+)
 from ..config import settings
 from ..deps import DbDep, csrf_protect, require_admin, require_sudo
 from ..models import (
@@ -488,9 +497,12 @@ async def confirm_password(request: Request, db: DbDep, admin: AdminDep, _csrf: 
     password = form.get("password") if isinstance(form.get("password"), str) else ""
     next_url = safe_next_url(form.get("next") if isinstance(form.get("next"), str) else None, request.app.state.admin_base)
 
+    enforce_sensitive_rate_limit(db, request, admin, "admin.sudo")
     if authenticate(db, admin.email_plain, password) is None:
+        note_sensitive_failure(db, admin)
         audit(db, request, "admin.sudo", outcome="fail", actor=admin, detail="bad password")
         return render(request, "admin/confirm.html", page="admin", admin=admin, next=next_url, error="Пароль неверен")
+    clear_sensitive_failures(db, admin)
 
     sess = getattr(request.state, "session", None)
     if sess is not None:

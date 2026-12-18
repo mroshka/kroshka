@@ -184,6 +184,13 @@ def lookup(db: Session, request: Request, user: User) -> TrustedDevice | None:
         return None
     if not hmac.compare_digest(device.token_hash, token_hash(token)):
         return None
+    # Cookie доверия — не самостоятельный пропуск с любого браузера. Сверяем
+    # отпечаток, сохранённый при выдаче. Смена UA/языка лишь снова попросит TOTP;
+    # пустой отпечаток старой/повреждённой записи тоже не даёт обхода (fail-closed).
+    if not device.device_key or not hmac.compare_digest(
+        device.device_key, device_key(request, user.id)
+    ):
+        return None
     return device
 
 

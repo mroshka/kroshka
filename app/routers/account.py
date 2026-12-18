@@ -14,9 +14,12 @@ from ..auth import (
     audit,
     authenticate,
     backup_codes_left,
+    clear_sensitive_failures,
     consume_backup_code,
+    enforce_sensitive_rate_limit,
     flash,
     log_security,
+    note_sensitive_failure,
     revoke_all_user_sessions,
     revoke_session,
 )
@@ -118,10 +121,13 @@ async def change_password(
         flash(request, error_message(exc))
         return RedirectResponse("/account", status_code=303)
 
+    enforce_sensitive_rate_limit(db, request, user, "password.change")
     if authenticate(db, user.email_plain, data.current_password) is None:
+        note_sensitive_failure(db, user)
         audit(db, request, "password.change", outcome="deny", actor=user, detail="bad current password")
         flash(request, "Текущий пароль указан неверно")
         return RedirectResponse("/account", status_code=303)
+    clear_sensitive_failures(db, user)
 
     if data.new_password != data.new_password2:
         flash(request, "Новые пароли не совпадают")
@@ -257,10 +263,13 @@ async def twofa_start(
     form = await request.form()
     password = form.get("password") if isinstance(form.get("password"), str) else ""
 
+    enforce_sensitive_rate_limit(db, request, user, "2fa.start")
     if authenticate(db, user.email_plain, password) is None:
+        note_sensitive_failure(db, user)
         audit(db, request, "2fa.start", outcome="deny", actor=user, detail="bad password")
         flash(request, "Пароль неверен")
         return RedirectResponse("/account/2fa/setup", status_code=303)
+    clear_sensitive_failures(db, user)
 
     secret = twofa.new_secret()
     user.totp_secret = crypto.encrypt_secret(secret, str(user.id))
@@ -313,8 +322,10 @@ async def twofa_enable(
         flash(request, "Ключ настройки не читается. Начните заново.")
         return RedirectResponse("/account/2fa/setup", status_code=303)
 
+    enforce_sensitive_rate_limit(db, request, user, "2fa.enable", scope="totp")
     ok, _step = twofa.verify(secret, code, None)
     if not ok:
+        note_sensitive_failure(db, user, scope="totp")
         audit(db, request, "2fa.enable", outcome="fail", actor=user, detail="bad code")
         log_security(db, request, user, "login_failed_2fa")
         return render(
@@ -325,6 +336,7 @@ async def twofa_enable(
             error="Код не подошёл. Проверьте время на телефоне и попробуйте снова.",
         )
 
+    clear_sensitive_failures(db, user, scope="totp")
     user.totp_enabled = True
     user.totp_confirmed_at = utcnow()
     # Номер шага здесь НЕ запоминаем: иначе человек, включивший 2FA и сразу
@@ -369,10 +381,13 @@ async def twofa_regenerate_backup(
         flash(request, "Двухфакторная аутентификация не включена")
         return RedirectResponse("/account", status_code=303)
 
+    enforce_sensitive_rate_limit(db, request, user, "2fa.backup_regenerate")
     if authenticate(db, user.email_plain, password) is None:
+        note_sensitive_failure(db, user)
         audit(db, request, "2fa.backup_regenerate", outcome="deny", actor=user, detail="bad password")
         flash(request, "Пароль неверен")
         return RedirectResponse("/account", status_code=303)
+    clear_sensitive_failures(db, user)
 
     for old in db.scalars(select(BackupCode).where(BackupCode.user_id == user.id)):
         db.delete(old)
@@ -403,24 +418,30 @@ async def twofa_disable(
     code = form.get("code") if isinstance(form.get("code"), str) else ""
 
     # Отключение второго фактора — ослабление защиты: требуем И пароль, И текущий код.
+    enforce_sensitive_rate_limit(db, request, user, "2fa.disable")
     if authenticate(db, user.email_plain, password) is None:
+        note_sensitive_failure(db, user)
         audit(db, request, "2fa.disable", outcome="deny", actor=user, detail="bad password")
         flash(request, "Пароль неверен")
         return RedirectResponse("/account", status_code=303)
+    clear_sensitive_failures(db, user)
 
     if user.totp_enabled:
         # Подтверждаем владение вторым фактором: подойдёт код из приложения
-        # или неиспользованный резервный код.
+        # или неиспользованный резервный код. Перебор кода ограничен отдельно.
+        enforce_sensitive_rate_limit(db, request, user, "2fa.disable", scope="totp")
         secret = crypto.decrypt_secret(user.totp_secret, str(user.id))
         ok, _step = twofa.verify(secret, code, None)
         if not ok:
             ok = consume_backup_code(db, user, code)
 
         if not ok:
+            note_sensitive_failure(db, user, scope="totp")
             audit(db, request, "2fa.disable", outcome="deny", actor=user, detail="bad code")
             log_security(db, request, user, "login_failed_2fa")
             flash(request, "Неверный код подтверждения")
             return RedirectResponse("/account", status_code=303)
+        clear_sensitive_failures(db, user, scope="totp")
 
     user.totp_enabled = False
     user.totp_secret = None

@@ -81,6 +81,9 @@ def test_valid_booking_is_saved(client: TestClient, db):
     assert row.phone_plain == "+375257777777"
     assert row.public_id != str(row.id)
     assert row.public_id.startswith("ST-")
+    # 64 бита энтропии: ST- + 16 hex; старые 6-hex ссылки остаются читаемыми.
+    import re
+    assert re.fullmatch(r"ST-[0-9A-F]{16}", row.public_id)
 
 
 def test_phone_is_normalized_to_single_form(client: TestClient, db):

@@ -5,7 +5,7 @@ import hmac
 import uuid
 from datetime import timedelta
 
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -14,9 +14,12 @@ from .models import AuditLog, BackupCode, LoginAttempt, SecurityLog, User, UserS
 from .pii import email_index, encrypt_field, ip_index
 from .security import (
     attempts_count,
+    clear_attempts,
     csrf_token_for,
     hash_password,
     new_token,
+    record_attempt,
+    throttle_retry_after,
     token_fingerprint,
     verify_password,
 )
@@ -293,6 +296,41 @@ def consume_backup_code(db: Session, user: User, raw_code: str) -> bool:
             row.used_at = utcnow()  # одноразовый: второй раз не сработает
             return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# Повторная аутентификация внутри активной сессии
+# ---------------------------------------------------------------------------
+def _sensitive_key(user_id: int, scope: str) -> str:
+    """Общий счётчик на пользователя и тип проверки, без PII в ключе."""
+    return attempt_key(f"reauth_{scope}", str(user_id))
+
+
+def enforce_sensitive_rate_limit(
+    db: Session, request: Request, user: User, action: str, *, scope: str = "password"
+) -> None:
+    """Закрывает неограниченный перебор пароля/TOTP после кражи сессии.
+
+    Применяется к повторному паролю, смене пароля, управлению 2FA и passkeys.
+    Все такие парольные проверки делят один счётчик: нельзя обойти лимит,
+    переключаясь между соседними формами.
+    """
+    key = _sensitive_key(user.id, scope)
+    retry = throttle_retry_after(
+        db, [(key, settings.reauth_max_attempts)], settings.reauth_window_minutes
+    )
+    if not retry:
+        return
+    audit_deny(db, request, f"{action}.ratelimit", outcome="deny", actor=user)
+    raise HTTPException(status_code=429, headers={"Retry-After": str(retry)})
+
+
+def note_sensitive_failure(db: Session, user: User, *, scope: str = "password") -> None:
+    record_attempt(db, _sensitive_key(user.id, scope))
+
+
+def clear_sensitive_failures(db: Session, user: User, *, scope: str = "password") -> None:
+    clear_attempts(db, _sensitive_key(user.id, scope))
 
 
 def twofa_block_minutes_left(db: Session, user_id: int) -> int:

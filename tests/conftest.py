@@ -128,10 +128,17 @@ def sudo(client: TestClient, password: str = ADMIN_PASSWORD) -> None:
     assert r.status_code == 303, r.text
 
 
-def login(client: TestClient, email: str, password: str, next_url: str = "/account"):
+def login(
+    client: TestClient,
+    email: str,
+    password: str,
+    next_url: str = "/account",
+    headers: dict[str, str] | None = None,
+):
     token = csrf(client, "/login")
     return client.post(
         "/login",
         data={"email": email, "password": password, "csrf_token": token, "next": next_url},
+        headers=headers or {},
         follow_redirects=False,
     )

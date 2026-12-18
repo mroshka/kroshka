@@ -68,10 +68,12 @@ class BodyLimitMiddleware:
             await self.app(scope, limited_receive, tracking_send)
         except _TooLarge:
             # Тело начали читать уже внутри обработчика, но ответ ещё не ушёл —
-            # значит, можем честно ответить 413 вместо 500.
-            if not response_started:
-                await _REJECT(scope, receive, send)
-            raise
+            # значит, честно отвечаем 413 и ЗАВЕРШАЕМ запрос. Повторный raise после
+            # отправки ответа создавал бы ложный 500/traceback в серверном журнале.
+            if response_started:
+                raise
+            await _REJECT(scope, receive, send)
+            return
 
     @staticmethod
     def _content_length(scope: Scope) -> int | None:

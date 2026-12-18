@@ -295,7 +295,10 @@ async def booking_create(request: Request, db: DbDep, _ctx: ContextDep, _csrf: A
 
     # Сначала номер брони, потом шифрование: он же служит AAD, поэтому
     # шифротекст нельзя будет перенести в другую строку таблицы.
-    public_id = "ST-" + secrets.token_hex(3).upper()
+    # 64 бита энтропии вместо 24: даже распределённый перебор не должен быть
+    # практичным. Длина ST- + 16 hex = 19, помещается в существующий String(20);
+    # старые короткие ссылки продолжают работать без миграции.
+    public_id = "ST-" + secrets.token_hex(8).upper()
     reservation = Reservation(
         public_id=public_id,
         name=encrypt_pii(str(data["name"]), public_id),

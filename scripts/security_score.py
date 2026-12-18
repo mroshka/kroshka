@@ -61,6 +61,15 @@ class Audit:
             out.append((code, name, len(rows), passed, round(10 * passed / len(rows), 1) if rows else 0.0))
         return out
 
+    def overall(self) -> float:
+        """Среднее только по контурам с применимыми проверками.
+
+        Контур, который целиком пропущен из-за отсутствия учётных данных, —
+        «не измерен», а не провал. Иначе отчёт искусственно занижал результат.
+        """
+        applicable = [score for _code, _name, total, _passed, score in self.score() if total]
+        return round(sum(applicable) / len(applicable), 1) if applicable else 0.0
+
 
 def _client(base: str) -> httpx.Client:
     return httpx.Client(timeout=40, follow_redirects=False, headers={"User-Agent": "7k-audit/1.0"})
@@ -176,11 +185,10 @@ def main() -> int:
     print(f"\nОценка защищённости — {args.base}\n")
     print(f"{'Контур':34} {'Проверок':>9} {'Пройдено':>9} {'Оценка':>7}")
     print("-" * 62)
-    total = 0.0
     for code, name, n, ok, sc in rows:
-        print(f"{code + '. ' + name:34} {n:>9} {ok:>9} {sc:>7.1f}")
-        total += sc
-    overall = total / len(rows)
+        shown = f"{sc:.1f}" if n else "н/д"
+        print(f"{code + '. ' + name:34} {n:>9} {ok:>9} {shown:>7}")
+    overall = audit.overall()
     print("-" * 62)
     print(f"{'ИТОГО':34} {'':>9} {'':>9} {overall:>7.1f} / 10\n")
     print("Это автоматическая часть: проверки, которые можно сделать кодом.")

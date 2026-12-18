@@ -193,6 +193,10 @@ class Settings:
         self.totp_max_attempts: int = _int("TOTP_MAX_ATTEMPTS", 5)
         # После исчерпания попыток проверка 2FA блокируется на это время.
         self.totp_block_minutes: int = _int("TOTP_BLOCK_MINUTES", 15)
+        # Повторный пароль и коды в кабинете/админке тоже ограничиваем. Украденная
+        # активная сессия не должна превращаться в неограниченный оракул перебора.
+        self.reauth_max_attempts: int = _int("REAUTH_MAX_ATTEMPTS", 5)
+        self.reauth_window_minutes: int = _int("REAUTH_WINDOW_MINUTES", 10)
 
         # --- шифрование секретов at rest (AES-256-GCM) ---
         # Ключ живёт только в .env и никогда не попадает в БД и в репозиторий.

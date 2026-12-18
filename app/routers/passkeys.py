@@ -37,9 +37,8 @@ from ..templating import render
 log = logging.getLogger("bakery.passkeys")
 router = APIRouter()
 
-# Сколько раз можно ошибиться паролем при управлении ключами.
-STEPUP_MAX_FAILS = 5
-STEPUP_WINDOW_MINUTES = 10
+# Парольное подтверждение использует общий лимит app.auth: переключение между
+# passkeys, 2FA, сменой пароля и admin sudo не обнуляет счётчик.
 # Сколько попыток входа по ключу допускаем с одного IP.
 PASSKEY_LOGIN_MAX = 20
 PASSKEY_LOGIN_WINDOW = 10
@@ -66,21 +65,17 @@ def _current_user(request: Request) -> User | None:
 
 
 def _confirm_password(db: Session, request: Request, user: User, password: str) -> bool:
-    """Повторный пароль перед изменением ключей. С лимитом попыток."""
-    key = attempt_key("passkey_stepup", str(user.id))
-    retry = throttle_retry_after(db, [(key, STEPUP_MAX_FAILS)], STEPUP_WINDOW_MINUTES)
-    if retry:
-        auth.audit_deny(db, request, "passkey.stepup_ratelimit", outcome="deny", actor=user)
-        raise HTTPException(
-            status_code=429,
-            headers={"Retry-After": str(retry)},
-            detail="Слишком много попыток. Попробуйте позже.",
-        )
-    ok, _ = verify_password(password or "", user.password_hash)
+    """Повторный пароль перед изменением ключей. С общим лимитом попыток."""
+    auth.enforce_sensitive_rate_limit(db, request, user, "passkey.stepup")
+    # Не передаём в Argon2 значение произвольной длины даже при лимите тела 1 МиБ.
+    ok = False
+    if 0 < len(password) <= 128:
+        ok, _ = verify_password(password, user.password_hash)
     if not ok:
-        record_attempt(db, key)
+        auth.note_sensitive_failure(db, user)
         auth.audit_deny(db, request, "passkey.stepup_failed", outcome="deny", actor=user)
         return False
+    auth.clear_sensitive_failures(db, user)
     return True
 
 

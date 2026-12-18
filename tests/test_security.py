@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.auth import find_user_by_email
 from app.config import settings
+from app.db import SessionLocal
 from app.models import AuditLog, Order, User
 
 from .conftest import (
@@ -108,6 +109,42 @@ def test_oversized_body_rejected(client):
     )
     assert r.status_code == 413
     assert "Payload Too Large" in r.text
+    # Ранний ответ middleware тоже обязан иметь защитные заголовки.
+    assert "default-src 'self'" in r.headers["content-security-policy"]
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+def test_chunked_oversized_body_ends_without_server_exception():
+    """Тело без Content-Length тоже ограничено; после 413 не должно быть повторного raise."""
+    import asyncio
+
+    from app.limits import BodyLimitMiddleware
+
+    async def exercise():
+        async def downstream(scope, receive, send):
+            await receive()
+
+        chunks = iter(
+            [
+                {"type": "http.request", "body": b"four", "more_body": False},
+            ]
+        )
+
+        async def receive():
+            return next(chunks)
+
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "method": "POST", "path": "/login", "headers": []}
+        await BodyLimitMiddleware(downstream, max_bytes=3)(scope, receive, send)
+        return sent
+
+    sent = asyncio.run(exercise())
+    assert sent[0]["type"] == "http.response.start"
+    assert sent[0]["status"] == 413
 
 
 def test_normal_form_still_accepted(client):
@@ -1019,3 +1056,58 @@ def test_forms_with_secrets_never_use_get():
                 bad.append(f"{path}: форма без method (уйдёт GET) → {opening.strip()[:80]}")
 
     assert not bad, "данные уйдут в URL:\n" + "\n".join(bad)
+
+
+def test_admin_stepup_password_bruteforce_is_throttled(client):
+    """Украденная админ-сессия не даёт бесконечно перебирать пароль в /admin/confirm."""
+    make_admin()
+    r = login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    assert r.status_code == 303
+    token = csrf(client, "/admin/confirm")
+
+    for _ in range(5):
+        r = client.post(
+            "/admin/confirm",
+            data={"password": "wrong-password", "csrf_token": token, "next": "/admin/"},
+            follow_redirects=False,
+        )
+        assert r.status_code == 200
+
+    r = client.post(
+        "/admin/confirm",
+        data={"password": ADMIN_PASSWORD, "csrf_token": token, "next": "/admin/"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 429
+    assert int(r.headers["retry-after"]) > 0
+
+
+def test_totp_management_bruteforce_is_throttled(client):
+    """Активная сессия не может перебирать коды включения 2FA без ограничения."""
+    import pyotp
+
+    make_user("totp-limit@bakery.test")
+    login(client, "totp-limit@bakery.test", USER_PASSWORD)
+    token = csrf(client, "/account")
+    r = client.post(
+        "/account/2fa/start",
+        data={"password": USER_PASSWORD, "csrf_token": token},
+    )
+    assert r.status_code == 200
+    secret = re.search(r'id="totp-secret">([A-Z2-7]+)</code>', r.text).group(1)
+
+    token = csrf(client, "/account")
+    for _ in range(5):
+        r = client.post(
+            "/account/2fa/enable",
+            data={"code": "12", "csrf_token": token},
+        )
+        assert r.status_code == 200
+
+    r = client.post(
+        "/account/2fa/enable",
+        data={"code": pyotp.TOTP(secret).now(), "csrf_token": token},
+    )
+    assert r.status_code == 429
+    with SessionLocal() as session:
+        assert find_user_by_email(session, "totp-limit@bakery.test").totp_enabled is False
