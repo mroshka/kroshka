@@ -197,6 +197,28 @@ def test_admin_passkey_login_is_admin_session(client: TestClient) -> None:
     assert "Безопасность панели" in dashboard.text
 
 
+def test_passkey_login_stays_open_after_password_bruteforce(client, monkeypatch):
+    """Защищённый путь входа не зависит от ошибок ввода пароля.
+
+    Аноним перебирает пароль админа, но не должен лишить владельца возможности
+    войти по passkey — это и есть независимый путь восстановления доступа.
+    """
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    device = register_key(client, ADMIN_PASSWORD)
+    client.cookies.clear()
+
+    monkeypatch.setattr("app.routers.auth.client_ip", lambda request: "203.0.113.77")
+    for _ in range(settings.admin_login_max_per_account):
+        login(client, ADMIN_EMAIL, "wrong-password")
+    client.cookies.clear()
+
+    options = begin_login(client).json()["publicKey"]
+    response = complete_login(client, device.assertion(options), next_url="/admin/")
+    assert response.status_code == 200, response.text
+    assert client.get("/admin/", follow_redirects=False).status_code == 200
+
+
 # ---------------------------------------------------------------------------
 # Отказы
 # ---------------------------------------------------------------------------

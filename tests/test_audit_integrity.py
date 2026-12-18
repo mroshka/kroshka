@@ -190,3 +190,12 @@ def test_only_audit_permission_can_open_webhook_settings(client):
     client.cookies.clear()
     login(client, "content-alerts@bakery.test", USER_PASSWORD)
     assert client.get("/admin/security").status_code == 404
+
+
+def test_audit_ui_states_the_integrity_limit(client):
+    """Панель не обещает неизменяемость: она проверяет наличные записи."""
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    html = client.get("/admin/audit").text
+    assert "целостность сохранившихся записей проверена" in html
+    assert "Удаление хвоста" in html

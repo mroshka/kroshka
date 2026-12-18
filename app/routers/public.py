@@ -12,7 +12,16 @@ from sqlalchemy import select
 from ..auth import attempt_key, audit, audit_deny, client_ip, flash
 from ..config import settings
 from ..deps import ContextDep, DbDep, csrf_protect, require_user
-from ..models import Order, OrderItem, Product, Reservation, User
+from ..models import (
+    PERM_RESERVATIONS_VIEW,
+    ROLE_ADMIN,
+    Order,
+    OrderItem,
+    Product,
+    Reservation,
+    User,
+    permissions_for,
+)
 from ..crypto import encrypt_pii
 from ..security import clean_text, record_attempt, throttle_retry_after
 import secrets
@@ -22,6 +31,10 @@ router = APIRouter()
 
 MAX_ITEMS_PER_ORDER = 30
 MAX_TOTAL_CENTS = 500_000  # 5 000 Br — верхняя граница, чтобы не «сломать» логику суммой
+
+# Только новые 64-битные номера существуют на публичной странице. Короткие
+# ссылки из старых записей получают 404: они были единственным ключом к PII.
+STRONG_BOOKING_ID = re.compile(r"^ST-[0-9A-F]{16}$")
 
 
 def _too_many(retry: int) -> None:
@@ -299,8 +312,12 @@ async def booking_create(request: Request, db: DbDep, _ctx: ContextDep, _csrf: A
     # практичным. Длина ST- + 16 hex = 19, помещается в существующий String(20);
     # старые короткие ссылки продолжают работать без миграции.
     public_id = "ST-" + secrets.token_hex(8).upper()
+    # Если гость зашёл в аккаунт, привязываем бронь к нему: только его сессия
+    # (или администратор) увидит имя, телефон и комментарий на странице брони.
+    viewer = getattr(request.state, "user", None)
     reservation = Reservation(
         public_id=public_id,
+        user_id=viewer.id if viewer is not None else None,
         name=encrypt_pii(str(data["name"]), public_id),
         phone=encrypt_pii(str(data["phone"]), public_id),
         comment=encrypt_pii(str(data["comment"]), public_id),
@@ -317,9 +334,13 @@ async def booking_create(request: Request, db: DbDep, _ctx: ContextDep, _csrf: A
 
 @router.get("/booking/{public_id}")
 def booking_done(public_id: str, request: Request, db: DbDep, _ctx: ContextDep):
-    # Номер брони — единственный «ключ доступа» к чужим персональным данным
-    # (имя, телефон). Он случайный, но перебор без лимита реален: 24 бита
-    # энтропии скрипт проходит за часы. Лимит делает перебор бессмысленным.
+    # Номер брони — не ключ доступа к персональным данным. Проверяем формат
+    # сразу: старые короткие номера больше не открывают страницу вовсе.
+    if not STRONG_BOOKING_ID.fullmatch(public_id):
+        raise HTTPException(status_code=404)
+
+    # Лимит на перебор остаётся: даже 64 бита энтропии не отменяют защиту от
+    # наивного обхода номеров и тормоз на сканирование.
     view_key = attempt_key("bview", client_ip(request))
     retry = throttle_retry_after(db, [(view_key, settings.booking_view_max_per_10min)], 10)
     if retry:
@@ -335,4 +356,18 @@ def booking_done(public_id: str, request: Request, db: DbDep, _ctx: ContextDep):
     reservation = db.scalar(select(Reservation).where(Reservation.public_id == public_id))
     if reservation is None:
         raise HTTPException(status_code=404)
-    return render(request, "booking_done.html", page="booking", reservation=reservation)
+
+    viewer = getattr(request.state, "user", None)
+    owner = viewer is not None and reservation.user_id == viewer.id
+    staff = (
+        viewer is not None
+        and viewer.role == ROLE_ADMIN
+        and PERM_RESERVATIONS_VIEW in permissions_for(viewer)
+    )
+    return render(
+        request,
+        "booking_done.html",
+        page="booking",
+        reservation=reservation,
+        can_view_details=owner or staff,
+    )

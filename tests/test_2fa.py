@@ -631,7 +631,7 @@ def test_demo_setup_keeps_totp_secret_between_runs():
         with session() as db:
             admin = demo_setup.upsert_admin(db, "admin@bakery.local", "Kroshka-Demo-2026")
             db.flush()
-            secret = demo_setup.enable_totp(db, admin)
+            secret, _codes = demo_setup.enable_totp(db, admin)
             db.commit()
             stored = db.get(User, admin.id).totp_secret
         assert crypto.decrypt_secret(stored, str(admin.id)) == secret
@@ -645,9 +645,10 @@ def test_demo_setup_keeps_totp_secret_between_runs():
 def test_demo_setup_does_not_reset_admin_password_on_restart():
     """Перезапуск стенда не должен возвращать опубликованный демо-пароль.
 
-    demo_setup выполняется при каждом старте сервиса. Если бы он каждый раз
-    переустанавливал пароль админа, то смена пароля на стенде не имела бы
-    смысла: после любого рестарта снова действовал бы пароль из README.
+    Раньше demo_setup вызывался при каждом старте сервиса, и это означало бы,
+    что смена пароля на стенде не имеет смысла: после рестарта снова действовал
+    бы пароль из README. Сейчас сид убран из startCommand, но идемпотентность
+    самого скрипта сохраняется — локальный стенд перезапускают часто.
     """
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
@@ -680,3 +681,37 @@ def test_demo_setup_does_not_reset_admin_password_on_restart():
         db.commit()
         assert authenticate(db, "admin@bakery.local", "New-Strong-Password-1234567890") is not None
         assert authenticate(db, "admin@bakery.local", "Kroshka-Demo-2026") is None
+
+
+# ---------------------------------------------------------------------------
+# Ротация секрета без отключения второго фактора
+# ---------------------------------------------------------------------------
+def test_rotate_totp_secret_revokes_old_factor(client):
+    make_user(EMAIL)
+    secret, codes, _ = _enable(client)
+    token = csrf(client, "/account")
+
+    r = client.post(
+        "/account/2fa/rotate",
+        data={"password": USER_PASSWORD, "code": _code(secret), "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 200, r.text
+    match = SECRET_RE.search(r.text)
+    assert match and match.group(1) != secret
+    new_codes = CODES_RE.findall(r.text)
+    assert len(new_codes) == 10
+    assert not set(new_codes) & set(codes)
+    assert crypto.decrypt_secret(_user().totp_secret, str(_user().id)) == match.group(1)
+    assert "two_fa_rotated" in _events()
+
+    # Старый секрет больше не проходит вход.
+    _logout(client)
+    login(client, EMAIL, USER_PASSWORD)
+    replay = client.post(
+        "/login/2fa",
+        data={"code": _code(secret), "csrf_token": _pending_token(client)},
+        follow_redirects=False,
+    )
+    assert replay.status_code == 200
+    assert "Неверный код" in replay.text

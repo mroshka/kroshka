@@ -3,9 +3,10 @@
 # Что здесь важно:
 #   * plan: free — на free-плане диск эфемерный, поэтому SQLite не годится:
 #     DATABASE_URL ведёт на внешний Postgres (Neon), он переживает рестарты.
-#   * startCommand сеет демо-стенд при каждом старте. На free-плане нет shell,
-#     запустить скрипт руками негде, а `demo_setup` идемпотентен: повторный
-#     запуск не плодит заявки, только переустанавливает демо-пароли.
+#   * startCommand НЕ сеет демо-данные и НЕ печатает учётки: логи сервиса
+#     читаемы всем, кто имеет доступ к панели Render, а демо-пароль вместе с
+#     TOTP-секретом в stdout давали бы оба фактора сразу. Учебный стенд
+#     поднимается отдельно и только на своей базе — см. scripts/training_setup.py.
 #   * ключи (SECRET_KEY, TOTP_ENCRYPTION_KEY, PII_ENCRYPTION_KEY) намеренно
 #     НЕ генерируются платформой: приложение требует ровно 32 байта после
 #     декодирования и откажется стартовать на случайной строке. Значения
@@ -18,7 +19,7 @@ services:
     plan: free
     region: frankfurt
     buildCommand: pip install -r requirements.txt
-    startCommand: python -m scripts.demo_setup --public-demo && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /healthz
     envVars:
       - key: APP_ENV

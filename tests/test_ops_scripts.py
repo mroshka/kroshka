@@ -163,7 +163,9 @@ def test_render_blueprint_has_no_committed_secrets() -> None:
     service = spec["services"][0]
 
     assert service["plan"] == "free", "платный план в учебном стенде не нужен"
-    assert "demo_setup --public-demo" in service["startCommand"]
+    # Демо-сид в startCommand печатал бы пароль и TOTP-секрет в логи Render.
+    assert "demo_setup" not in service["startCommand"]
+    assert service["startCommand"].startswith("uvicorn ")
     assert service["healthCheckPath"] == "/healthz"
 
     for item in service["envVars"]:
@@ -200,3 +202,66 @@ def test_security_score_does_not_treat_unmeasured_contour_as_failure():
 
     assert audit.overall() == 10.0
     assert Audit(base="https://example.test").overall() == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Демо-стенд: секреты не попадают в логи старта
+# ---------------------------------------------------------------------------
+def _run_demo_setup(directory: str, *, app_env: str = "dev", extra: list[str] | None = None):
+    import os
+    import subprocess
+
+    env = os.environ.copy()
+    env["APP_ENV"] = app_env
+    env["DATABASE_URL"] = f"sqlite:///{os.path.join(directory, 'demo.db')}"
+    env.pop("TRAINING_DB_PATH", None)
+    return subprocess.run(
+        [sys.executable, "-m", "scripts.demo_setup", *(extra or [])],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+def test_demo_setup_never_prints_credentials() -> None:
+    """stdout лога старта не должен содержать ни пароля, ни TOTP-секрета."""
+    import re
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as directory:
+        result = _run_demo_setup(directory)
+        assert result.returncode == 0, result.stderr
+
+    secrets = Path("ДОСТУП-АДМИНА.txt")
+    content = secrets.read_text(encoding="utf-8")
+    password = re.search(r"пароль:\s*(\S+)", content)
+    totp = re.search(r"секрет TOTP:\s*(\S+)", content)
+    assert password and totp
+    assert password.group(1) not in result.stdout
+    assert totp.group(1) not in result.stdout
+    assert "otpauth://" not in result.stdout
+
+
+def test_demo_setup_refuses_production() -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        result = _run_demo_setup(directory, app_env="prod")
+    assert result.returncode == 2
+    assert "недопустим" in result.stderr
+
+
+def test_demo_reservations_use_long_ids() -> None:
+    import os
+    import re
+    import sqlite3
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        result = _run_demo_setup(directory)
+        assert result.returncode == 0, result.stderr
+        with sqlite3.connect(os.path.join(directory, "demo.db")) as conn:
+            ids = [row[0] for row in conn.execute("SELECT public_id FROM reservations")]
+    assert ids and all(re.fullmatch(r"ST-[0-9A-F]{16}", value) for value in ids)

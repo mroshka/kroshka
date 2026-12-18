@@ -12,19 +12,29 @@
 
   <h1>Столик забронирован</h1>
   <p class="booking-lead">
-    Номер брони <strong>{{ reservation.public_id }}</strong>. Перезвоним на
-    {{ reservation.phone_display }} и подтвердим — обычно в течение получаса.
+    Номер брони <strong>{{ reservation.public_id }}</strong>. Заявка принята,
+    мы свяжемся с вами для подтверждения — обычно в течение получаса.
   </p>
 
-  <dl class="booking-summary">
-    <div><dt>Когда</dt><dd>{{ reservation.when_label }}</dd></div>
-    <div><dt>Гостей</dt><dd>{{ reservation.guests }}</dd></div>
-    <div><dt>Имя</dt><dd>{{ reservation.name_plain }}</dd></div>
-    {% if reservation.comment_plain %}
-      <div><dt>Пожелания</dt><dd>{{ reservation.comment_plain }}</dd></div>
-    {% endif %}
-    <div><dt>Адрес</dt><dd>{{ contacts.address }}, {{ contacts.city }}</dd></div>
-  </dl>
+  {% if can_view_details %}
+    <dl class="booking-summary">
+      <div><dt>Когда</dt><dd>{{ reservation.when_label }}</dd></div>
+      <div><dt>Гостей</dt><dd>{{ reservation.guests }}</dd></div>
+      <div><dt>Имя</dt><dd>{{ reservation.name_plain }}</dd></div>
+      <div><dt>Телефон</dt><dd>{{ reservation.phone_display }}</dd></div>
+      {% if reservation.comment_plain %}
+        <div><dt>Пожелания</dt><dd>{{ reservation.comment_plain }}</dd></div>
+      {% endif %}
+      <div><dt>Адрес</dt><dd>{{ contacts.address }}, {{ contacts.city }}</dd></div>
+    </dl>
+  {% else %}
+    {# Номер брони не является ключом доступа: имя, телефон и комментарий
+       видит только владелец брони в своём кабинете или администратор. #}
+    <p class="muted small">
+      Детали брони (имя, телефон и пожелания) доступны в личном кабинете,
+      если вы бронировали будучи вошедшим, либо по телефону.
+    </p>
+  {% endif %}
 
   <p class="booking-note">
     Сохраните номер брони. Если планы изменились —

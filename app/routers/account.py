@@ -14,6 +14,7 @@ from ..auth import (
     audit,
     authenticate,
     backup_codes_left,
+    claim_totp_step,
     clear_cookie,
     clear_sensitive_failures,
     consume_backup_code,
@@ -419,6 +420,76 @@ async def twofa_enable(
     # Показываем коды ровно один раз — в базе только хеши.
     return render(
         request, "account/2fa_codes.html", page="account", codes=codes, first_time=True, revoked=revoked
+    )
+
+
+@router.post("/account/2fa/rotate")
+async def twofa_rotate(
+    request: Request,
+    db: DbDep,
+    user: Annotated[User, Depends(require_user)],
+    _csrf: Annotated[None, Depends(csrf_protect)],
+):
+    """Меняет TOTP-секрет, не отключая второй фактор.
+
+    Обычный путь «отключить → включить» для сотрудника закрыт: какое-то время
+    аккаунт остался бы вообще без второго фактора. Здесь старый код проверяется
+    атомарно, а новый секрет и коды начинают действовать в одной транзакции.
+    """
+    form = await request.form()
+    password = form.get("password") if isinstance(form.get("password"), str) else ""
+    code = form.get("code") if isinstance(form.get("code"), str) else ""
+
+    if not user.totp_enabled or not user.totp_secret:
+        flash(request, "Сначала включите второй фактор")
+        return RedirectResponse("/account", status_code=303)
+
+    enforce_sensitive_rate_limit(db, request, user, "2fa.rotate")
+    if authenticate(db, user.email_plain, password) is None:
+        note_sensitive_failure(db, user)
+        audit(db, request, "2fa.rotate", outcome="deny", actor=user, detail="bad password")
+        flash(request, "Пароль неверен")
+        return RedirectResponse("/account", status_code=303)
+    clear_sensitive_failures(db, user)
+
+    enforce_sensitive_rate_limit(db, request, user, "2fa.rotate", scope="totp")
+    secret = crypto.decrypt_secret(user.totp_secret, str(user.id))
+    ok, step = twofa.verify(secret, code, user.totp_last_step)
+    if ok and step is not None:
+        ok = claim_totp_step(db, user, step)
+    if not ok:
+        note_sensitive_failure(db, user, scope="totp")
+        audit(db, request, "2fa.rotate", outcome="deny", actor=user, detail="bad code")
+        log_security(db, request, user, "login_failed_2fa")
+        flash(request, "Неверный код подтверждения")
+        return RedirectResponse("/account", status_code=303)
+    clear_sensitive_failures(db, user, scope="totp")
+
+    new_secret = twofa.new_secret()
+    user.totp_secret = crypto.encrypt_secret(new_secret, str(user.id))
+    user.totp_confirmed_at = utcnow()
+    user.totp_last_step = None  # новый секрет: старый шаг больше не имеет смысла
+
+    for old in db.scalars(select(BackupCode).where(BackupCode.user_id == user.id)):
+        db.delete(old)
+    codes = twofa.new_backup_codes()
+    for value in codes:
+        db.add(BackupCode(user_id=user.id, code_hash=twofa.backup_code_hash(value)))
+
+    sess = getattr(request.state, "session", None)
+    revoked = revoke_all_user_sessions(db, user.id, except_id=sess.id if sess else None)
+    guard.revoke_all(db, user.id)
+    audit(db, request, "2fa.rotated", actor=user, target=f"user:{user.id}", detail=f"revoked={revoked}")
+    log_security(db, request, user, "two_fa_rotated")
+
+    # Секрет и коды показываем ровно один раз: в базе только шифротекст и хеши.
+    return render(
+        request,
+        "account/2fa_rotated.html",
+        page="account",
+        secret=new_secret,
+        codes=codes,
+        revoked=revoked,
     )
 
 

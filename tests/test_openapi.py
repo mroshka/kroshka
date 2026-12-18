@@ -34,18 +34,34 @@ def _norm(path: str) -> str:
     return path.rstrip("/") or "/"
 
 
+def _iter_routes(routes, prefix: str = ""):
+    """Starlette 1.x хранит include_router как отложенные обёртки — заходим внутрь."""
+    from starlette.routing import Router
+
+    for route in routes:
+        yield route, prefix
+        nested = getattr(route, "original_router", None)
+        if nested is not None and isinstance(nested, Router):
+            context = getattr(route, "include_context", None)
+            child_prefix = prefix + (getattr(context, "prefix", "") or "")
+            yield from _iter_routes(nested.routes, child_prefix)
+
+
 def _app_endpoints() -> set[tuple[str, str]]:
     from app.main import app
 
     found: set[tuple[str, str]] = set()
-    for route in app.routes:
+    for route, prefix in _iter_routes(app.routes):
         methods = getattr(route, "methods", None)
         if not methods:
             continue  # Mount('/static') и прочее без методов
+        # Starlette 1.x отдаёт строку ('GET'), старые версии — множество.
+        if isinstance(methods, str):
+            methods = {methods}
         for method in methods:
             if method.lower() not in HTTP_METHODS:
                 continue
-            found.add((method.lower(), _norm(route.path)))
+            found.add((method.lower(), _norm(prefix + route.path)))
     return found
 
 

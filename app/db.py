@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import re
+import secrets
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -92,6 +94,11 @@ _LIGHT_MIGRATIONS: dict[str, dict[str, str]] = {
     "audit_log": {
         "prev_hash": "VARCHAR(64)",
         "entry_hash": "VARCHAR(64)",
+    },
+    "reservations": {
+        # Кто создал бронь. Старые записи остаются без владельца: их детали
+        # видит только администратор, а не любой, у кого есть ссылка.
+        "user_id": "INTEGER",
     },
 }
 
@@ -293,6 +300,54 @@ def _migrate_pii() -> None:
         db.commit()
 
 
+def _migrate_legacy_reservation_ids() -> None:
+    """Перевыпускает старые короткие номера броней с перешифрованием PII.
+
+    Раньше номер был 24-битным и служил единственным «ключом» к странице с
+    именем и телефоном. Длина здесь — часть защиты, поэтому старые ссылки
+    перестают работать. AAD шифрования привязан к номеру, поэтому поля
+    необходимо расшифровать старым номером и заново зашифровать новым;
+    простое UPDATE public_id испортило бы данные.
+    """
+    from sqlalchemy import select
+
+    from .crypto import decrypt_pii, encrypt_pii, is_pii_encrypted
+    from .models import Reservation
+
+    strong = re.compile(r"^ST-[0-9A-F]{16}$")
+    with SessionLocal() as db:
+        changed = 0
+        skipped = 0
+        for row in db.scalars(select(Reservation)).all():
+            if strong.fullmatch(row.public_id or ""):
+                continue
+            old = row.public_id
+            name = decrypt_pii(row.name, old)
+            phone = decrypt_pii(row.phone, old)
+            comment = decrypt_pii(row.comment, old)
+            # Если ключ шифрования не тот, расшифровка молча вернёт пустоту.
+            # Переписывать такие строки было бы разрушительно — оставляем их
+            # администратору и сообщаем в лог.
+            if (is_pii_encrypted(row.name) and not name) or (
+                is_pii_encrypted(row.phone) and not phone
+            ):
+                skipped += 1
+                continue
+            new = "ST-" + secrets.token_hex(8).upper()
+            row.name = encrypt_pii(name, new)
+            row.phone = encrypt_pii(phone, new)
+            row.comment = encrypt_pii(comment, new)
+            row.public_id = new
+            changed += 1
+        if changed or skipped:
+            db.commit()
+            log.warning(
+                "booking ids: reissued %s legacy ids, skipped %s unreadable rows",
+                changed,
+                skipped,
+            )
+
+
 def init_db() -> None:
     """Готовит схему к работе. Повторяет попытку, если база временно занята.
 
@@ -309,6 +364,7 @@ def init_db() -> None:
             _apply_light_migrations()
             _migrate_totp_secrets()
             _migrate_pii()
+            _migrate_legacy_reservation_ids()
             return
         except OperationalError:
             if attempt == 3:

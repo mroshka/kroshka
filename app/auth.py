@@ -11,7 +11,7 @@ import uuid
 from datetime import timedelta
 
 from fastapi import HTTPException, Request, Response
-from sqlalchemy import event, func, select, text, update
+from sqlalchemy import event, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from .config import settings
@@ -121,7 +121,13 @@ def seal_audit_entry(db: Session, row: AuditLog) -> AuditLog:
 
 
 def verify_audit_chain(db: Session) -> tuple[bool, int, int | None]:
-    """Проверяет все запечатанные записи. Возвращает (цел, проверено, id сбоя)."""
+    """Проверяет целостность СОХРАНИВШИХСЯ запечатанных записей.
+
+    Возвращает (цел, проверено, id сбоя). Проверка не доказывает полноту
+    истории: удаление хвоста не ломает хеши оставшегося префикса. Для
+    обнаружения удаления нужен внешний якорь последней записи или независимый
+    архив событий.
+    """
     expected = AUDIT_CHAIN_GENESIS
     checked = 0
     rows = db.scalars(
@@ -543,12 +549,31 @@ def backup_codes_left(db: Session, user_id: int) -> int:
     )
 
 
+def claim_totp_step(db: Session, user: User, step: int) -> bool:
+    """Атомарно запоминает использованный шаг TOTP.
+
+    Условное UPDATE в БД, а не чтение и последующая запись: два параллельных
+    запроса с одним и тем же кодом не должны оба повысить уровень сессии.
+    В Postgres второй UPDATE ждёт фиксации первого и затем не находит строку
+    по условию `totp_last_step < step`, поэтому возвращает 0 строк. Именно
+    количество затронутых строк решает, был ли фактор принят.
+    """
+    result = db.execute(
+        update(User)
+        .where(User.id == user.id)
+        .where(or_(User.totp_last_step.is_(None), User.totp_last_step < step))
+        .values(totp_last_step=step)
+    )
+    return (result.rowcount or 0) == 1
+
+
 def consume_backup_code(db: Session, user: User, raw_code: str) -> bool:
-    """Проверяет резервный код и гасит его, если подошёл.
+    """Проверяет резервный код и гасит его условным UPDATE.
 
     Хеши Argon2id с солью, поэтому точного поиска по хешу не существует —
-    перебираем неиспользованные записи (их не больше десяти). Стоимость
-    ограничена, а брутфорс дополнительно тормозит лимит попыток.
+    перебираем неиспользованные записи (их не больше десяти). Само гашение
+    идёт через `UPDATE ... WHERE used_at IS NULL`: даже если два запроса
+    одновременно сверили хеш, второй не получит ни одной обновлённой строки.
     """
     if not (raw_code or "").strip():
         return False
@@ -557,8 +582,12 @@ def consume_backup_code(db: Session, user: User, raw_code: str) -> bool:
     ).all()
     for row in rows:
         if twofa.backup_code_matches(row.code_hash, raw_code):
-            row.used_at = utcnow()  # одноразовый: второй раз не сработает
-            return True
+            result = db.execute(
+                update(BackupCode)
+                .where(BackupCode.id == row.id, BackupCode.used_at.is_(None))
+                .values(used_at=utcnow())
+            )
+            return (result.rowcount or 0) == 1
     return False
 
 
@@ -625,6 +654,7 @@ SECURITY_EVENT_LABELS: dict[str, str] = {
     "login_trusted_device": "Вход с доверенного устройства",
     "two_fa_enabled": "Двухфакторная аутентификация включена",
     "two_fa_disabled": "Двухфакторная аутентификация отключена",
+    "two_fa_rotated": "Секрет второго фактора и резервные коды обновлены",
     "two_fa_blocked": "Проверка второго фактора заблокирована",
     "backup_code_used": "Использован резервный код",
     "password_changed": "Пароль изменён",

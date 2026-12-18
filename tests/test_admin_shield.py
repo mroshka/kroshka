@@ -144,8 +144,16 @@ def test_price_change_requires_password_again(client):
 # ---------------------------------------------------------------------------
 # 3. Перебор админского пароля
 # ---------------------------------------------------------------------------
-def test_admin_account_locks_after_three_failures(client):
+def test_admin_password_failures_do_not_lock_account(client, monkeypatch):
+    """Анонимные ошибки не отрезают владельца от входа.
+
+    Ограничивается источник (IP), а не аккаунт: поддельный трафик с одного
+    адреса не должен блокировать корректный вход с другого.
+    """
     make_admin()
+    ips = iter(["203.0.113.10"] * settings.admin_login_max_per_account + ["198.51.100.20"])
+    monkeypatch.setattr("app.routers.auth.client_ip", lambda request: next(ips))
+
     for _ in range(settings.admin_login_max_per_account):
         login(client, ADMIN_EMAIL, "wrong-password")
 
@@ -154,13 +162,12 @@ def test_admin_account_locks_after_three_failures(client):
 
         user = find_user_by_email(db, ADMIN_EMAIL)
         assert user is not None
-        assert user.locked_until is not None
-        left = user.locked_until - utcnow()
-        assert left > timedelta(minutes=settings.admin_lockout_minutes - 2)
+        assert user.locked_until is None
+        assert user.failed_logins >= settings.admin_login_max_per_account
 
-    # Четвёртая попытка — уже отказ по лимиту, а не проверка пароля.
+    # Независимый корректный вход с другого адреса проходит.
     r = login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    assert r.status_code == 429
+    assert r.status_code == 303, r.text
 
 
 # ---------------------------------------------------------------------------

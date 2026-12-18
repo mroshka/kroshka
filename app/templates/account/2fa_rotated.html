@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Новый секрет второго фактора — {{ site_name }}{% endblock %}
+{% block content %}
+<section class="panel narrow">
+  <p class="hero-kicker dark">Секрет обновлён · показываем один раз</p>
+  <h1>Второй фактор перевыпущен</h1>
+
+  <div class="notice ok">
+    Старый секрет и старые резервные коды больше не действуют. Другие сессии
+    завершены ({{ revoked }}), доверие с устройств снято. Текущая сессия сохранена.
+  </div>
+
+  <h2>Новый ключ TOTP</h2>
+  <ol class="steps">
+    <li>Откройте приложение-аутентификатор и удалите старую запись для {{ user.email }}.</li>
+    <li>Добавьте аккаунт вручную и вставьте ключ ниже: 6 цифр, 30 секунд, SHA-1.</li>
+    <li>Запишите новые резервные коды и сохраните их отдельно от пароля.</li>
+  </ol>
+
+  <div class="secret-box">
+    <code id="totp-secret">{{ secret }}</code>
+    <button type="button" class="button" id="copy-secret">Скопировать ключ</button>
+  </div>
+
+  <h2>Новые резервные коды</h2>
+  <ul class="backup-codes">
+    {% for c in codes %}<li><code>{{ c }}</code></li>{% endfor %}
+  </ul>
+
+  <p class="muted small">
+    И секрет, и коды больше не будут показаны — в базе лежат только шифротекст
+    и необратимые хеши. Не пересылайте их в мессенджерах и не храните вместе
+    с паролем.
+  </p>
+
+  <p class="mt"><a class="button primary" href="/account">Готово, я сохранил</a></p>
+</section>
+
+<script nonce="{{ csp_nonce }}">
+(function () {
+  var button = document.getElementById('copy-secret');
+  var source = document.getElementById('totp-secret');
+  if (!button || !source) return;
+  button.addEventListener('click', function () {
+    var value = (source.textContent || '').trim();
+    var done = function () {
+      button.textContent = 'Скопировано';
+      window.setTimeout(function () { button.textContent = 'Скопировать ключ'; }, 1600);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(value).then(done, done);
+    } else {
+      done();
+    }
+  });
+})();
+</script>
+{% endblock %}

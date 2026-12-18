@@ -653,6 +653,12 @@ class Reservation(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     public_id: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
+    # Владелец брони. Публичный номер сам по себе НЕ даёт права видеть PII:
+    # детали показывает только эта учётка или администратор с правом просмотра.
+    # Гость может бронировать без входа — тогда поле остаётся NULL.
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
     # Персональные данные лежат в БД ТОЛЬКО в шифротексте (AES-256-GCM, ключ
     # в .env). Длина с запасом: base64 от nonce+данных+тег длиннее открытого

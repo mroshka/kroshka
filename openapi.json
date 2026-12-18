@@ -1094,6 +1094,52 @@
         ]
       }
     },
+    "/account/2fa/rotate": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Сменить секрет TOTP",
+        "operationId": "post_account_2fa_rotate",
+        "responses": {
+          "200": {
+            "description": "HTML-страница (серверный рендеринг, без JavaScript).",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "description": "Ротация второго фактора без окна беззащитности: требует пароль и **действующий** TOTP-код (одноразовость фиксируется условным UPDATE). Старый секрет и резервные коды сразу перестают работать, остальные сессии и доверенные устройства отзываются.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/TwoFactorDisableForm"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/account/2fa/backup-codes": {
       "post": {
         "tags": [

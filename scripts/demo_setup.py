@@ -11,19 +11,20 @@
   4. четыре заявки в разных статусах (`new`, `confirmed`, `ready`, `done`);
   5. три брони столика в разных статусах.
 
-Пароли и секрет TOTP пишутся в файлы с правами 600 (в git не попадают)
-и печатаются на экран — так проверяющему не нужен доступ к чужой машине.
+Учётки и секрет TOTP пишутся ТОЛЬко в файлы с правами 600 (в git не попадают).
+Никогда не печатаем их в stdout: логи старта читаются через панель хостинга,
+и пара «пароль + TOTP-секрет» в логе означает полный доступ к админке.
 
-Пароли здесь зафиксированы намеренно: это демо-стенд, а не боевой сайт.
-Опубликованный пароль — не секрет, а известный всем вход; `check_prod_ready`
-именно поэтому считает такие пароли критичной ошибкой на проде, а сам скрипт
-отказывается работать при `APP_ENV=prod`.
+Скрипт принципиально не работает при `APP_ENV=prod`: демо-пароли опубликованы
+в README, и на публичном сервере это был бы готовый вход. Для учебного стенда
+есть `scripts/training_setup.py` — он использует отдельную базу и разовую
+учётку со случайными данными, которую передают преподавателю отдельно.
 
 Запуск:
-    .venv/bin/python -m scripts.demo_setup
-    .venv/bin/python -m scripts.demo_setup --no-2fa     # вход без кода
-    .venv/bin/python -m scripts.demo_setup --reset      # снести демо-данные и собрать заново
-    .venv/bin/python -m scripts.demo_setup --public-demo  # на хостинге: стенд для проверяющего
+    .venv/bin/python -m scripts.demo_setup                 # локальная SQLite-база
+    .venv/bin/python -m scripts.demo_setup --no-2fa        # вход без кода
+    .venv/bin/python -m scripts.demo_setup --reset         # снести демо-данные и собрать заново
+    .venv/bin/python -m scripts.training_setup             # учебный стенд, отдельная БД
 """
 from __future__ import annotations
 
@@ -43,7 +44,17 @@ from app import crypto, twofa  # noqa: E402
 from app.auth import find_user_by_email  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
-from app.models import BackupCode, Order, OrderItem, Product, Reservation, User, utcnow  # noqa: E402
+from app.models import (  # noqa: E402
+    BackupCode,
+    Order,
+    OrderItem,
+    Product,
+    Reservation,
+    TrustedDevice,
+    User,
+    UserSession,
+    utcnow,
+)
 from app.pii import encrypt_pii  # noqa: E402
 from app.security import hash_password, normalize_email, password_problems, valid_email  # noqa: E402
 from scripts.demo_data import DEMO_ORDERS  # noqa: E402
@@ -84,8 +95,8 @@ def _password(name: str, default: str, email: str) -> str:
     return value
 
 
-def enable_totp(db, user: User, *, reuse: bool = True) -> str:
-    """Включает TOTP напрямую в БД и возвращает открытый секрет.
+def enable_totp(db, user: User, *, reuse: bool = True) -> tuple[str, list[str]]:
+    """Включает TOTP в БД и возвращает (секрет, резервные коды).
 
     Через HTTP это делает мастер настройки, но проверяющему нужен готовый
     стенд: он не должен проходить мастер, чтобы просто войти. Резервные коды
@@ -102,7 +113,9 @@ def enable_totp(db, user: User, *, reuse: bool = True) -> str:
             user.totp_enabled = True
             if user.totp_confirmed_at is None:
                 user.totp_confirmed_at = utcnow()
-            return existing
+            # Коды уже выданы ранее и в базе лежат только хеши — показать
+            # открытые значения повторно невозможно, поэтому пустой список.
+            return existing, []
 
     secret = twofa.new_secret()
     user.totp_secret = crypto.encrypt_secret(secret, str(user.id))
@@ -115,7 +128,7 @@ def enable_totp(db, user: User, *, reuse: bool = True) -> str:
     codes = twofa.new_backup_codes()
     for value in codes:
         db.add(BackupCode(user_id=user.id, code_hash=twofa.backup_code_hash(value)))
-    return secret
+    return secret, codes
 
 
 def ensure_guest(db, email: str, password: str) -> User:
@@ -190,7 +203,9 @@ def ensure_reservations(db) -> int:
     created = 0
     for status, name, phone, shift, time, guests, comment in DEMO_RESERVATIONS:
         # Номер брони — до шифрования: он же служит AAD для полей.
-        public_id = "ST-" + secrets.token_hex(3).upper()
+        # 64 бита энтропии — как у броней, созданных через публичную форму.
+        # Короткие 24-битные номера больше не создаём ни на одном стенде.
+        public_id = "ST-" + secrets.token_hex(8).upper()
         db.add(
             Reservation(
                 public_id=public_id,
@@ -218,6 +233,10 @@ def reset_demo(db) -> None:
             db.delete(order)
         for code in db.scalars(select(BackupCode).where(BackupCode.user_id == user.id)):
             db.delete(code)
+        # Удаление учётки не должно оставлять живые сессии и доверенные
+        # устройства: они продолжали бы пускать в панель после --reset.
+        db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+        db.execute(delete(TrustedDevice).where(TrustedDevice.user_id == user.id))
         db.delete(user)
     db.execute(delete(Reservation))
     print("демо-данные удалены")
@@ -228,68 +247,86 @@ def write_file(path: Path, text: str) -> None:
     path.chmod(0o600)
 
 
-def otpauth_uri(secret: str, email: str) -> str:
-    from urllib.parse import quote
-
-    label = quote(f"{settings.totp_issuer}:{email}")
-    issuer = quote(settings.totp_issuer)
-    return f"otpauth://totp/{label}?secret={secret}&issuer={issuer}&digits=6&period=30"
+TRAINING_FILE = ROOT / "ДОСТУП-УЧЕБНЫЙ.txt"
 
 
-def main() -> int:
+def revoke_admin_access(db, user: User) -> None:
+    """Отзываем всё, что могло бы пустить в панель после смены учётки."""
+    db.execute(delete(UserSession).where(UserSession.user_id == user.id))
+    db.execute(delete(TrustedDevice).where(TrustedDevice.user_id == user.id))
+    user.failed_logins = 0
+    user.locked_until = None
+    db.flush()
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Демонстрационный стенд «Крошка»")
     parser.add_argument("--no-2fa", action="store_true", help="не включать второй фактор админу")
     parser.add_argument("--reset", action="store_true", help="снести демо-данные и собрать заново")
     parser.add_argument(
-        "--public-demo",
+        "--training",
         action="store_true",
-        help="разрешить запуск при APP_ENV=prod (публичный демо-стенд, пароли опубликованы)",
+        help="учебный стенд: случайная разовая учётка на отдельной базе",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    # На хостинге стенд нужен проверяющему, поэтому запуск в prod разрешён,
-    # но только явным флагом: случайно поднять публичные пароли на боевом
-    # сервере нельзя, а осознанно — можно, с предупреждением.
-    if settings.is_prod and not args.public_demo:
+    # Никаких демо-учёток на публичном сервере. Флага-исключения больше нет:
+    # --public-demo давал оба фактора в логе старта.
+    if settings.is_prod:
         print(
-            "APP_ENV=prod: демо-стенд с известными паролями здесь недопустим.\n"
-            "Если это публичный демонстрационный стенд для проверяющего — "
-            "добавьте --public-demo.",
+            "APP_ENV=prod: демо-стенд здесь недопустим. "
+            "Для учебного сценария используйте scripts/training_setup.py "
+            "с отдельной базой.",
             file=sys.stderr,
         )
         return 2
-    if settings.is_prod:
-        print("ВНИМАНИЕ: APP_ENV=prod и --public-demo — пароли будут опубликованы.")
-        print("Это стенд для показа, а не для реальной эксплуатации.\n")
+    if args.training and args.no_2fa:
+        print("--training всегда требует второй фактор", file=sys.stderr)
+        return 2
+    # Прямой вызов --training без отдельного файла БД слишком легко направить
+    # на рабочую базу: пускаем только через обёртку, которая её подменила.
+    if args.training and not os.getenv("TRAINING_DB_PATH"):
+        print("Запустите учебный стенд: .venv/bin/python -m scripts.training_setup", file=sys.stderr)
+        return 2
 
-    admin_email = normalize_email(os.getenv("DEMO_ADMIN_EMAIL", "").strip() or DEMO_ADMIN_EMAIL)
-    guest_email = normalize_email(os.getenv("DEMO_GUEST_EMAIL", "").strip() or DEMO_GUEST_EMAIL)
+    if args.training:
+        # Вымышленные адреса и случайные пароли: эту учётку нельзя угадать
+        # по README, она выдаётся один раз и только преподавателю.
+        admin_email = normalize_email(f"teacher-{secrets.token_hex(4)}@training.local")
+        guest_email = normalize_email(f"guest-{secrets.token_hex(4)}@training.local")
+        admin_password = "Tr-" + secrets.token_urlsafe(24)
+        guest_password = "Gst-" + secrets.token_urlsafe(24)
+    else:
+        admin_email = normalize_email(os.getenv("DEMO_ADMIN_EMAIL", "").strip() or DEMO_ADMIN_EMAIL)
+        guest_email = normalize_email(os.getenv("DEMO_GUEST_EMAIL", "").strip() or DEMO_GUEST_EMAIL)
+        admin_password = _password("DEMO_ADMIN_PASSWORD", DEMO_ADMIN_PASSWORD, admin_email)
+        guest_password = _password("DEMO_GUEST_PASSWORD", DEMO_GUEST_PASSWORD, guest_email)
     if not valid_email(admin_email) or not valid_email(guest_email):
         print("некорректный e-mail демо-учёток", file=sys.stderr)
         return 2
-    admin_password = _password("DEMO_ADMIN_PASSWORD", DEMO_ADMIN_PASSWORD, admin_email)
-    guest_password = _password("DEMO_GUEST_PASSWORD", DEMO_GUEST_PASSWORD, guest_email)
 
     init_db()
     secret: str | None = None
+    codes: list[str] = []
     with SessionLocal() as db:
         if args.reset:
             reset_demo(db)
             db.commit()
 
         upsert_menu(db)
-        # Пароль существующего админа не переустанавливаем: иначе любой
-        # перезапуск стенда возвращал бы опубликованный демо-пароль.
-        admin = upsert_admin(db, admin_email, admin_password, reset_password=args.reset)
+        # Обычный перезапуск не переустанавливает пароль. Для учебного стенда
+        # учётка разовая, поэтому пароль и факторы задаём заново.
+        admin = upsert_admin(
+            db, admin_email, admin_password, reset_password=args.reset or args.training
+        )
         db.flush()
+        revoke_admin_access(db, admin)
         if args.no_2fa:
             admin.totp_enabled = False
             admin.totp_secret = None
             admin.totp_confirmed_at = None
-            print("второй фактор админа выключен (--no-2fa)")
         else:
-            secret = enable_totp(db, admin)
-            print("второй фактор админа включён (TOTP + 10 резервных кодов)")
+            secret, codes = enable_totp(db, admin, reuse=not args.training)
 
         guest = ensure_guest(db, guest_email, guest_password)
         db.flush()
@@ -297,67 +334,54 @@ def main() -> int:
         reservations = ensure_reservations(db)
         db.commit()
 
-    write_file(
-        ADMIN_FILE,
-        "Вход в админ-панель (демо-стенд)\n"
-        f"  адрес:  {BASE_URL}/login\n"
-        f"  e-mail: {admin_email}\n"
-        f"  пароль: {admin_password}\n"
-        + (
-            "  второй фактор: включён\n"
-            f"  код:    cd ~/bakery && .venv/bin/python -m scripts.totp_code\n"
-            if secret
-            else "  второй фактор: выключен (--no-2fa)\n"
-        )
-        + "\nФайл создан scripts/demo_setup.py, права 600, в git не попадает.\n",
+    totp_block = (
+        "  второй фактор: TOTP\n"
+        f"  секрет TOTP: {secret}\n"
+        f"  резервные коды: {', '.join(codes) if codes else 'уже выпущены ранее'}\n"
+        "  код на сейчас: .venv/bin/python -m scripts.totp_code\n"
+        if secret
+        else "  второй фактор: выключен\n"
     )
-    write_file(
-        GUEST_FILE,
-        "Вход тестового посетителя (демо-стенд)\n"
-        f"  адрес:  {BASE_URL}/login\n"
-        f"  e-mail: {guest_email}\n"
-        f"  пароль: {guest_password}\n"
-        "\nФайл создан scripts/demo_setup.py, права 600, в git не попадает.\n",
-    )
-    if secret:
+    if args.training:
         write_file(
-            TOTP_FILE,
-            "Секрет TOTP администратора (демо-стенд)\n"
-            f"  e-mail: {admin_email}\n"
-            f"  секрет: {secret}\n"
-            f"  otpauth: {otpauth_uri(secret, admin_email)}\n"
-            "\nКод на сейчас:\n"
-            "  cd ~/bakery && .venv/bin/python -m scripts.totp_code\n",
+            TRAINING_FILE,
+            "УЧЕБНЫЙ СТЕНД «Крошка» — передать преподавателю лично\n"
+            f"  база:   {os.getenv('TRAINING_DB_PATH')}\n"
+            f"  вход:   {BASE_URL}/login\n"
+            f"  админ:  {admin_email} / {admin_password}\n"
+            f"  гость:  {guest_email} / {guest_password}\n"
+            + totp_block
+            + "\nУчётка разовая. Не копируйте этот файл в репозиторий и логи.\n",
         )
-
-    menu_count = len(DEMO_PRODUCTS)
-    print()
-    print("=" * 68)
-    print("  Демо-стенд «Крошка» готов")
-    print("=" * 68)
-    print(f"  Витрина:        {BASE_URL}/")
-    print(f"  Админ-панель:   {BASE_URL}{settings.admin_base}/   (вход через /login)")
-    print(f"  API:            {BASE_URL}/api/v1/products")
-    print()
-    print("  Администратор")
-    print(f"    e-mail: {admin_email}")
-    print(f"    пароль: {admin_password}")
-    if secret:
-        print(f"    TOTP:   {secret}")
-        print(f"    код:    .venv/bin/python -m scripts.totp_code")
-        print(f"    otpauth: {otpauth_uri(secret, admin_email)}")
+        credentials = TRAINING_FILE
     else:
-        print("    второй фактор выключен — вход только по паролю")
-    print()
-    print("  Посетитель")
-    print(f"    e-mail: {guest_email}")
-    print(f"    пароль: {guest_password}")
-    print()
-    print(f"  Создано: товаров {menu_count}, заявок +{orders}, броней +{reservations}")
-    print("  Пароли и секрет записаны в ДОСТУП-АДМИНА.txt, ДОСТУП-ГОСТЯ.txt, 2fa-секрет.txt")
-    print()
-    print("  Дальше:  ./run.sh   (если сервер ещё не запущен)")
-    print("=" * 68)
+        write_file(
+            ADMIN_FILE,
+            "Вход в админ-панель (демо-стенд)\n"
+            f"  адрес:  {BASE_URL}/login\n"
+            f"  e-mail: {admin_email}\n"
+            f"  пароль: {admin_password}\n" + totp_block,
+        )
+        write_file(
+            GUEST_FILE,
+            "Вход тестового посетителя (демо-стенд)\n"
+            f"  адрес:  {BASE_URL}/login\n"
+            f"  e-mail: {guest_email}\n"
+            f"  пароль: {guest_password}\n",
+        )
+        if secret:
+            write_file(
+                TOTP_FILE,
+                "Секрет TOTP администратора (демо-стенд)\n"
+                f"  e-mail: {admin_email}\n"
+                f"  секрет: {secret}\n"
+                f"  код:    .venv/bin/python -m scripts.totp_code\n",
+            )
+        credentials = ADMIN_FILE
+
+    # В stdout — только путь к файлу. Ни паролей, ни секретов, ни otpauth-URI.
+    print(f"Стенд готов: товаров {len(DEMO_PRODUCTS)}, заявок +{orders}, броней +{reservations}.")
+    print(f"Учётки записаны в {credentials.name} (права 600); в лог ничего не выведено.")
     return 0
 
 

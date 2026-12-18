@@ -17,6 +17,7 @@ from ..auth import (
     audit_deny,
     authenticate,
     backup_codes_left,
+    claim_totp_step,
     clear_cookie,
     client_ip,
     consume_backup_code,
@@ -156,8 +157,9 @@ async def login(
     ip = client_ip(request)
     user = find_user_by_email(db, data.email)
 
-    # Для админа — отдельные счётчики и более жёсткие лимиты. Считаем их
-    # до проверки пароля: иначе перебор админки шёл бы по общим правилам.
+    # Для админа — отдельный счётчик по IP и задержка. Но НЕ блокируем всю
+    # учётку по анонимным ошибкам: иначе любой желающий мог бы отрезать
+    # владельца от панели, а при отсутствии passkey — от всех способов входа.
     is_admin_account = user is not None and user.role == ROLE_ADMIN
     # Админа без явного next ведём сразу в панель, а не в кабинет покупателя.
     if is_admin_account and not raw.get("next"):
@@ -181,15 +183,10 @@ async def login(
     # Глобальный порог закрывает именно перебор по многим аккаунтам.
     all_key = attempt_key("all", "login")
 
-    retry = throttle_retry_after(
-        db,
-        [
-            (ip_key, max_ip),
-            (acct_key, max_acct),
-            (all_key, settings.login_max_failed_global),
-        ],
-        settings.login_window_minutes,
-    )
+    checks = [(ip_key, max_ip), (all_key, settings.login_max_failed_global)]
+    if not is_admin_account:
+        checks.append((acct_key, max_acct))
+    retry = throttle_retry_after(db, checks, settings.login_window_minutes)
     if retry:
         audit_deny(db, request, "login.ratelimit", outcome="deny", actor_email=data.email, detail=f"ip#{ip_index(ip)[:8]}")
         raise HTTPException(
@@ -198,8 +195,10 @@ async def login(
             detail="Слишком много попыток входа. Попробуйте позже.",
         )
 
-    # --- блокировка аккаунта по серии неудач (независимо от IP) ---
-    if user is not None and user.locked_until and user.locked_until > utcnow():
+    # --- блокировка аккаунта по серии неудач (не админов) ---
+    # админскую учётку анонимный трафик блокировать не может; счётчик по IP
+    # ограничивает источник, а passkey остаётся независимым путём входа.
+    if not is_admin_account and user is not None and user.locked_until and user.locked_until > utcnow():
         audit(db, request, "login.locked", outcome="deny", actor_email=data.email)
         left = int((user.locked_until - utcnow()).total_seconds() // 60) + 1
         return render(
@@ -215,23 +214,19 @@ async def login(
 
     if authed is None:
         record_attempt(db, ip_key)
-        record_attempt(db, acct_key)
+        if not is_admin_account:
+            record_attempt(db, acct_key)
         record_attempt(db, all_key)
         if user is not None:
             user.failed_logins += 1
-            if user.failed_logins >= max_acct:
-                if is_admin_account:
-                    # Админку не «притормаживаем», а закрываем: 30 минут на аккаунт.
-                    # Для демонстрации это важнее удобства.
-                    user.locked_until = utcnow() + timedelta(minutes=settings.admin_lockout_minutes)
-                else:
-                    # Экспоненциальный backoff по аккаунту: 15 мин, 30 мин, 60 мин…
-                    factor = min(2 ** (user.failed_logins - settings.login_max_per_account), 8)
-                    user.locked_until = utcnow() + timedelta(minutes=settings.lockout_minutes * factor)
+            if not is_admin_account and user.failed_logins >= max_acct:
+                # Экспоненциальный backoff для покупателей: 15 мин, 30 мин, 60 мин…
+                factor = min(2 ** (user.failed_logins - settings.login_max_per_account), 8)
+                user.locked_until = utcnow() + timedelta(minutes=settings.lockout_minutes * factor)
                 audit(
                     db,
                     request,
-                    "login.admin_locked" if is_admin_account else "login.account_locked",
+                    "login.account_locked",
                     outcome="deny",
                     actor_email=data.email,
                     detail=f"fails={user.failed_logins}",
@@ -423,9 +418,14 @@ async def twofa_submit(
     # и останется только вход по резервному коду.
     secret = crypto.decrypt_secret(user.totp_secret, str(user.id))
     ok, step = twofa.verify(secret, code, user.totp_last_step)
+    # Повышаем уровень только если условное UPDATE затронуло ровно одну строку.
+    # Без этого два параллельных запроса с перехваченным кодом прошли бы оба.
+    if ok and step is not None:
+        ok = claim_totp_step(db, user, step)
 
     if not ok:
-        # Резервный код: одноразовый, Argon2id-хеш, гасится при использовании.
+        step = None
+        # Резервный код: одноразовый, Argon2id-хеш, гасится условным UPDATE.
         used_backup = consume_backup_code(db, user, code)
         ok = used_backup
 
@@ -461,8 +461,8 @@ async def twofa_submit(
             error=f"Неверный код. Осталось попыток: {remaining}.",
         )
 
-    if step is not None:
-        user.totp_last_step = step  # блокируем повторное использование этого же кода
+    # totp_last_step уже зафиксирован атомарным UPDATE выше; повторной записи
+    # в ORM здесь быть не должно — она снова открыла бы окно гонки.
     clear_attempts(db, key)
     clear_attempts(db, f"2fablock:{user.id}")
 

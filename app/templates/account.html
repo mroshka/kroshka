@@ -158,6 +158,19 @@
         <p class="muted small">Новые 10 кодов покажутся один раз. Старые сразу перестанут работать.</p>
       </form>
 
+      <form method="post" action="/account/2fa/rotate">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Пароль для смены секрета
+          <input type="password" name="password" required maxlength="256" autocomplete="current-password">
+        </label>
+        <label>Текущий код из приложения
+          <input type="text" name="code" required inputmode="numeric" maxlength="9"
+                 autocomplete="one-time-code" placeholder="123456">
+        </label>
+        <button type="submit">Сменить секрет TOTP</button>
+        <p class="muted small">Если секрет мог утечь — старые коды и сессии тоже аннулируются.</p>
+      </form>
+
       {% if can_disable_2fa %}
       <form method="post" action="/account/2fa/disable">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
