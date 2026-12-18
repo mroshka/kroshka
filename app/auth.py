@@ -55,6 +55,7 @@ _ALERT_EVENTS = frozenset(
     {
         "admin.user.update",
         "admin.permission",
+        "admin.security.alert_settings",
         "admin.sudo_required",
         "admin.perimeter.host",
         "admin.perimeter.network",
