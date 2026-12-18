@@ -154,7 +154,7 @@ def check_database() -> None:
     try:
         from app.config import settings  # noqa: F401
         from app.db import SessionLocal
-        from app.models import User
+        from app.models import STAFF_ROLE_SUPERADMIN, STAFF_ROLES, User
     except Exception as exc:  # noqa: BLE001
         warn(f"не удалось открыть базу: {exc}")
         return
@@ -179,11 +179,17 @@ def check_database() -> None:
         if not admins:
             crit("в базе нет ни одного администратора — панель недоступна")
             return
-        if len(admins) > 1:
-            warn(f"администраторов несколько ({len(admins)}) — лишние учётки лучше выключить")
+        superadmins = [
+            a for a in admins if (a.staff_role or STAFF_ROLE_SUPERADMIN) == STAFF_ROLE_SUPERADMIN
+        ]
+        if len(superadmins) > 2:
+            warn(f"суперадминистраторов больше двух ({len(superadmins)}) — оставьте одного-двух")
+        ok(f"сотрудников: {len(admins)}, из них суперадминистраторов: {len(superadmins)}")
 
         for admin in admins:
             email = admin.email_plain or "?"
+            if admin.staff_role not in STAFF_ROLES:
+                crit(f"у сотрудника {email} неизвестная должность {admin.staff_role!r} — прав не будет")
             if any(verify_password(p, admin.password_hash)[0] for p in demo_passwords if p):
                 crit(f"пароль админа {email} — демонстрационный из файла/истории; на боевом сайте сменить")
             if not admin.totp_enabled:

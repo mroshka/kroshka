@@ -392,11 +392,31 @@ def test_admin_with_passkey_opens_panel(client: TestClient, monkeypatch: pytest.
     """Требование «второй фактор» закрывает ключ, а не только TOTP."""
     make_admin()
     login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    register_key(client, ADMIN_PASSWORD)
+    device = register_key(client, ADMIN_PASSWORD)
 
     monkeypatch.setattr(settings, "require_admin_2fa", True)
+    # Пароль больше не даёт админскую сессию: ключ есть, TOTP нет — нужен WebAuthn.
+    client.cookies.clear()
+    options = begin_login(client).json()["publicKey"]
+    assert complete_login(client, device.assertion(options), next_url="/admin/").status_code == 200
     response = client.get("/admin/", follow_redirects=False)
     assert response.status_code == 200, response.text
+
+
+def test_admin_with_passkey_and_no_totp_cannot_login_with_password_alone(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Наличие passkey не должно разрешать вход по одному паролю."""
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    register_key(client, ADMIN_PASSWORD)
+    client.cookies.clear()
+
+    monkeypatch.setattr(settings, "require_admin_2fa", True)
+    response = login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    assert response.status_code == 200
+    assert "только по passkey" in response.text
+    assert client.get("/admin/", follow_redirects=False).status_code in (303, 404)
 
 
 def test_admin_without_second_factor_sent_to_passkeys(

@@ -79,12 +79,19 @@ _LIGHT_MIGRATIONS: dict[str, dict[str, str]] = {
         # нет, а NOT NULL в ALTER TABLE без DEFAULT SQLite не примет.
         # Заполняется миграцией _migrate_pii() при старте.
         "email_hash": "VARCHAR(64)",
+        # Должность сотрудника. Старые администраторы получают superadmin
+        # миграцией ниже; обычные пользователи остаются с NULL.
+        "staff_role": "VARCHAR(32)",
     },
     "sessions": {
         "verified": "BOOLEAN DEFAULT 1 NOT NULL",
         # Админская сессия: короткий TTL и привязка к браузеру.
         "is_admin": "BOOLEAN DEFAULT 0 NOT NULL",
         "ua_hash": "VARCHAR(64) DEFAULT '' NOT NULL",
+    },
+    "audit_log": {
+        "prev_hash": "VARCHAR(64)",
+        "entry_hash": "VARCHAR(64)",
     },
 }
 
@@ -137,6 +144,22 @@ def _apply_light_migrations() -> None:
             # NULL-значения индекс пропускает — старые строки не мешают.
             conn.execute(
                 text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email_hash ON users(email_hash)")
+            )
+            # До появления должностей у всех администраторов был один уровень.
+            # Сохраняем его как superadmin, а не оставляем NULL (fail-open был бы
+            # недопустим для неизвестной должности).
+            conn.execute(
+                text(
+                    "UPDATE users SET staff_role = 'superadmin' "
+                    "WHERE role = 'admin' AND staff_role IS NULL"
+                )
+            )
+        if "audit_log" in existing_tables:
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_audit_log_entry_hash "
+                    "ON audit_log(entry_hash)"
+                )
             )
 
 

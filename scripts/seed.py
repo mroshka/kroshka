@@ -81,6 +81,8 @@ def upsert_admin(db, email: str, password: str, *, reset_password: bool = True) 
         return user
 
     user.role = "admin"
+    if not user.staff_role:
+        user.staff_role = "superadmin"
     user.is_active = True
     if reset_password:
         user.password_hash = hash_password(password)

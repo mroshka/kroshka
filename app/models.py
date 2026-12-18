@@ -37,6 +37,95 @@ ROLE_USER = "user"
 ROLE_ADMIN = "admin"
 ROLES = (ROLE_USER, ROLE_ADMIN)
 
+# Должности внутри административного контура. Отдельная колонка, а не значения
+# role: существующее CHECK-ограничение users.role и все проверки RBAC остаются
+# совместимыми, а полномочия сотрудника проверяются на сервере по этой колонке.
+STAFF_ROLE_SUPERADMIN = "superadmin"
+STAFF_ROLE_CONTENT = "content_editor"
+STAFF_ROLE_ORDERS = "order_manager"
+STAFF_ROLE_SUPPORT = "support"
+STAFF_ROLE_FINANCE = "finance"
+STAFF_ROLES = (
+    STAFF_ROLE_SUPERADMIN,
+    STAFF_ROLE_CONTENT,
+    STAFF_ROLE_ORDERS,
+    STAFF_ROLE_SUPPORT,
+    STAFF_ROLE_FINANCE,
+)
+STAFF_ROLE_LABELS = {
+    STAFF_ROLE_SUPERADMIN: "Суперадминистратор",
+    STAFF_ROLE_CONTENT: "Редактор контента",
+    STAFF_ROLE_ORDERS: "Менеджер заказов",
+    STAFF_ROLE_SUPPORT: "Поддержка",
+    STAFF_ROLE_FINANCE: "Финансы",
+}
+
+# Атомарные права. Маршрут проверяет конкретное право, а не название должности.
+PERM_DASHBOARD_VIEW = "dashboard.view"
+PERM_PRODUCTS_VIEW = "products.view"
+PERM_PRODUCTS_MANAGE = "products.manage"
+PERM_ORDERS_VIEW = "orders.view"
+PERM_ORDERS_MANAGE = "orders.manage"
+PERM_RESERVATIONS_VIEW = "reservations.view"
+PERM_RESERVATIONS_MANAGE = "reservations.manage"
+PERM_FINANCE_VIEW = "finance.view"
+PERM_USERS_MANAGE = "users.manage"
+PERM_AUDIT_VIEW = "audit.view"
+
+ALL_PERMISSIONS = frozenset(
+    {
+        PERM_DASHBOARD_VIEW,
+        PERM_PRODUCTS_VIEW,
+        PERM_PRODUCTS_MANAGE,
+        PERM_ORDERS_VIEW,
+        PERM_ORDERS_MANAGE,
+        PERM_RESERVATIONS_VIEW,
+        PERM_RESERVATIONS_MANAGE,
+        PERM_FINANCE_VIEW,
+        PERM_USERS_MANAGE,
+        PERM_AUDIT_VIEW,
+    }
+)
+
+# Принцип минимальных прав: финансы не видят переписку и e-mail клиентов,
+# редактор контента не видит заказы, поддержка не меняет меню и роли.
+STAFF_ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
+    STAFF_ROLE_SUPERADMIN: ALL_PERMISSIONS,
+    STAFF_ROLE_CONTENT: frozenset(
+        {PERM_DASHBOARD_VIEW, PERM_PRODUCTS_VIEW, PERM_PRODUCTS_MANAGE}
+    ),
+    STAFF_ROLE_ORDERS: frozenset(
+        {
+            PERM_DASHBOARD_VIEW,
+            PERM_ORDERS_VIEW,
+            PERM_ORDERS_MANAGE,
+            PERM_RESERVATIONS_VIEW,
+            PERM_RESERVATIONS_MANAGE,
+        }
+    ),
+    STAFF_ROLE_SUPPORT: frozenset(
+        {
+            PERM_DASHBOARD_VIEW,
+            PERM_ORDERS_VIEW,
+            PERM_RESERVATIONS_VIEW,
+            PERM_RESERVATIONS_MANAGE,
+        }
+    ),
+    STAFF_ROLE_FINANCE: frozenset({PERM_DASHBOARD_VIEW, PERM_FINANCE_VIEW}),
+}
+
+def permissions_for(user: "User") -> frozenset[str]:
+    """Права сотрудника. Роль читается из БД на каждом запросе, не из cookie.
+
+    Для старых администраторов без заполненной должности действует безопасный
+    для совместимости superadmin; миграция при старте проставляет её явно.
+    Неизвестная должность прав не даёт (fail-closed).
+    """
+    if user.role != ROLE_ADMIN:
+        return frozenset()
+    return STAFF_ROLE_PERMISSIONS.get(user.staff_role or STAFF_ROLE_SUPERADMIN, frozenset())
+
+
 ORDER_STATUSES = ("new", "confirmed", "baking", "ready", "done", "cancelled")
 
 # Разрешённые переходы статусов заказа. Всё, чего нет в графе, — отклоняется (защита от логических багов).
@@ -64,6 +153,11 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint("role IN ('user','admin')", name="ck_users_role"),
+        CheckConstraint(
+            "staff_role IS NULL OR staff_role IN "
+            "('superadmin','content_editor','order_manager','support','finance')",
+            name="ck_users_staff_role",
+        ),
         CheckConstraint("length(email) >= 3", name="ck_users_email_len"),
     )
 
@@ -76,6 +170,9 @@ class User(Base):
     # Шифротекст: имя человека — тоже персональные данные.
     display_name: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(16), default=ROLE_USER, nullable=False)
+    # Должность сотрудника; NULL у обычного покупателя. Для role=admin всегда
+    # заполнена одной из STAFF_ROLES (старые записи получают superadmin).
+    staff_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     failed_logins: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -107,6 +204,7 @@ class User(Base):
         password_hash: str,
         display_name: str,
         role: str = ROLE_USER,
+        staff_role: str | None = None,
         is_active: bool = True,
     ) -> "User":
         """Единственный правильный способ создать пользователя.
@@ -117,12 +215,19 @@ class User(Base):
         """
         normalized = normalize_email(email)
         index = email_index(normalized)
+        if role == ROLE_ADMIN:
+            staff_role = staff_role or STAFF_ROLE_SUPERADMIN
+            if staff_role not in STAFF_ROLES:
+                raise ValueError("unknown staff role")
+        else:
+            staff_role = None
         return cls(
             email=encrypt_field(normalized, index, field="email"),
             email_hash=index,
             display_name=encrypt_field(display_name, index, field="display_name"),
             password_hash=password_hash,
             role=role,
+            staff_role=staff_role,
             is_active=is_active,
         )
 
@@ -435,6 +540,11 @@ class AuditLog(Base):
     target: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     detail: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     request_id: Mapped[str] = mapped_column(String(36), default="", nullable=False)
+    # Цепочка целостности: HMAC(SECRET_KEY) от канонических полей + предыдущий
+    # entry_hash. Старые записи до миграции остаются NULL и проверкой не
+    # учитываются; все новые записи приложения и CLI запечатываются.
+    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    entry_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
 
     @property
     def _owner(self) -> str:

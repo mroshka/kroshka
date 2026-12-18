@@ -14,6 +14,7 @@ from ..auth import (
     audit,
     authenticate,
     backup_codes_left,
+    clear_cookie,
     clear_sensitive_failures,
     consume_backup_code,
     enforce_sensitive_rate_limit,
@@ -24,10 +25,10 @@ from ..auth import (
     revoke_session,
 )
 from ..config import settings
-from ..models import BackupCode, TrustedDevice
+from ..models import ROLE_ADMIN, BackupCode, TrustedDevice
 from .. import crypto, guard, passkeys, twofa
 from ..deps import DbDep, csrf_protect, require_user
-from ..models import Order, SecurityLog, User, utcnow
+from ..models import Order, SecurityLog, User, UserSession, utcnow
 from ..schemas import PasswordChangeForm, ProfileForm, error_message
 from ..security import hash_password, password_problems
 from ..templating import render
@@ -69,6 +70,23 @@ def account_page(request: Request, db: DbDep, user: Annotated[User, Depends(requ
         .limit(15)
     ).all()
 
+    active_sessions = db.scalars(
+        select(UserSession)
+        .where(
+            UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > utcnow(),
+        )
+        .order_by(UserSession.last_seen_at.desc(), UserSession.created_at.desc())
+        .limit(30)
+    ).all()
+    current_session = getattr(request.state, "session", None)
+    current_session_id = current_session.id if current_session is not None else ""
+
+    passkey_count = passkeys.count_for_user(db, user.id) if passkeys.AVAILABLE else 0
+    can_disable_2fa = not (
+        user.role == ROLE_ADMIN and settings.require_admin_2fa and not passkey_count
+    )
     return render(
         request,
         "account.html",
@@ -76,7 +94,10 @@ def account_page(request: Request, db: DbDep, user: Annotated[User, Depends(requ
         orders=orders,
         codes_left=backup_codes_left(db, user.id) if user.totp_enabled else 0,
         devices=guard.active_devices(db, user.id) if user.totp_enabled else [],
-        passkey_count=passkeys.count_for_user(db, user.id) if passkeys.AVAILABLE else 0,
+        passkey_count=passkey_count,
+        can_disable_2fa=can_disable_2fa,
+        active_sessions=active_sessions,
+        current_session_id=current_session_id,
         security_events=security_events,
         event_labels=SECURITY_EVENT_LABELS,
     )
@@ -170,12 +191,46 @@ async def logout_all(
     sess = getattr(request.state, "session", None)
     if sess is not None:
         revoke_session(db, sess)
-    from ..auth import clear_cookie
 
     resp = RedirectResponse("/login", status_code=303)
     clear_cookie(resp)
-    flash(request, "Все сессии завершены")
     return resp
+
+
+@router.post("/account/sessions/{session_id}/revoke")
+async def revoke_one_session(
+    session_id: str,
+    request: Request,
+    db: DbDep,
+    user: Annotated[User, Depends(require_user)],
+    _csrf: Annotated[None, Depends(csrf_protect)],
+):
+    """Отзыв одной сессии. Чужой id ищем только среди своих -> 404."""
+    target = db.scalar(
+        select(UserSession).where(
+            UserSession.id == session_id,
+            UserSession.user_id == user.id,
+        )
+    )
+    if target is None:
+        raise HTTPException(status_code=404)
+
+    current = getattr(request.state, "session", None)
+    revoke_session(db, target)
+    audit(
+        db,
+        request,
+        "session.revoke",
+        actor=user,
+        target=f"session:{target.id[:8]}",
+        detail="current" if current is not None and target.id == current.id else "other",
+    )
+    if current is not None and target.id == current.id:
+        resp = RedirectResponse("/login", status_code=303)
+        clear_cookie(resp)
+        return resp
+    flash(request, "Сессия завершена")
+    return RedirectResponse("/account", status_code=303)
 
 
 @router.get("/account/orders/{public_id}")
@@ -442,6 +497,27 @@ async def twofa_disable(
             flash(request, "Неверный код подтверждения")
             return RedirectResponse("/account", status_code=303)
         clear_sensitive_failures(db, user, scope="totp")
+
+    if user.role == ROLE_ADMIN and settings.require_admin_2fa:
+        has_passkey = (
+            passkeys.AVAILABLE
+            and settings.passkey_enabled
+            and passkeys.count_for_user(db, user.id) > 0
+        )
+        if not has_passkey:
+            audit(
+                db,
+                request,
+                "2fa.disable",
+                outcome="deny",
+                actor=user,
+                detail="admin requires second factor",
+            )
+            flash(
+                request,
+                "Второй фактор обязателен для сотрудника. Сначала подключите passkey, затем можно отключить TOTP.",
+            )
+            return RedirectResponse("/account", status_code=303)
 
     user.totp_enabled = False
     user.totp_secret = None

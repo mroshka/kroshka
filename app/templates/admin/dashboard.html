@@ -2,13 +2,22 @@
 {% block admin_content %}
 <h1>Сводка</h1>
 <div class="stats">
+  {% if 'orders.view' in permissions or 'finance.view' in permissions %}
   <div class="stat"><span>{{ stats.orders_new }}</span><small>новых заказов</small></div>
   <div class="stat"><span>{{ stats.orders_total }}</span><small>заказов всего</small></div>
+  {% endif %}
+  {% if 'finance.view' in permissions %}
   <div class="stat"><span>{{ money(stats.revenue_cents) }} Br</span><small>в работе и выдано</small></div>
+  {% endif %}
+  {% if 'users.manage' in permissions %}
   <div class="stat"><span>{{ stats.users_total }}</span><small>пользователей</small></div>
+  {% endif %}
+  {% if 'products.view' in permissions %}
   <div class="stat"><span>{{ stats.products_active }}</span><small>позиций в меню</small></div>
+  {% endif %}
 </div>
 
+{% if 'audit.view' in permissions %}
 <section class="panel shield-panel">
   <div class="panel-head">
     <h2>Безопасность панели</h2>
@@ -73,7 +82,9 @@
     <p class="muted small">Забаненных адресов нет.</p>
   {% endif %}
 </section>
+{% endif %}
 
+{% if 'orders.view' in permissions %}
 <h2>Последние заказы</h2>
 <table>
   <thead><tr><th>Номер</th><th>Клиент</th><th>Сумма</th><th>Статус</th><th>Создан</th></tr></thead>
@@ -91,4 +102,5 @@
   {% endfor %}
   </tbody>
 </table>
+{% endif %}
 {% endblock %}

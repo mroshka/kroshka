@@ -68,7 +68,8 @@ FIELD_HINTS: dict[tuple[str, str], str] = {
     ("AdminProductForm", "stock"): "остаток на складе, 0…9999",
     ("AdminProductForm", "is_active"): "показывать на витрине",
     ("AdminOrderStatusForm", "status"): "новый статус; допустимые переходы — см. описание операции",
-    ("AdminUserForm", "role"): "роль пользователя",
+    ("AdminUserForm", "role"): "user — покупатель; admin — сотрудник",
+    ("AdminUserForm", "staff_role"): "должность сотрудника: superadmin, content_editor, order_manager, support, finance; обязательна для role=admin",
     ("AdminUserForm", "is_active"): "false — заблокировать вход",
 }
 
@@ -196,13 +197,13 @@ ROUTES: list[Route] = [
         }},
     ),
     Route("get", "/booking/{public_id}", "shop", "Подтверждение брони",
-          "Показывает бронь по публичному номеру. Номер случайный, а не id, "
-          "и просмотр ограничен по IP: без лимита 24 бита номера перебираются "
-          "скриптом за часы, а в брони лежат имя и телефон. Неизвестный номер — 404, "
+          "Показывает бронь по публичному номеру. Новые номера содержат 64 бита "
+          "энтропии (ST- + 16 hex), старые короткие ссылки остаются читаемыми. "
+          "Просмотр дополнительно ограничен по IP. Неизвестный номер — 404, "
           "превышение лимита — 429.",
           page=True,
           params=[{"name": "public_id", "in": "path", "required": True,
-                   "schema": {"type": "string", "pattern": "^ST-[0-9A-F]{6}$"}}],
+                   "schema": {"type": "string", "pattern": "^ST-(?:[0-9A-F]{6}|[0-9A-F]{16})$"}}],
           extra={"responses": {
               "404": {"$ref": "#/components/responses/NotFound"},
               "429": {"$ref": "#/components/responses/TooManyRequests"},
@@ -290,6 +291,13 @@ ROUTES: list[Route] = [
     Route("post", "/account/logout-all", "account", "Выйти на всех устройствах",
           "Отзывает все сессии пользователя, включая текущую.",
           body="CsrfOnlyForm", redirect=True, auth="user"),
+    Route("post", "/account/sessions/{session_id}/revoke", "account", "Завершить одну сессию",
+          "Отзывает выбранную активную сессию. Чужой session_id даёт 404: фильтр по "
+          "user_id стоит внутри SQL-запроса. Если завершается текущая сессия, cookie очищается.",
+          body="CsrfOnlyForm", redirect=True, auth="user",
+          params=[{"name": "session_id", "in": "path", "required": True,
+                   "schema": {"type": "string"}, "description": "id сессии (32 hex)"}],
+          extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
     Route("get", "/account/orders/{public_id}", "account", "Своя заявка",
           "Карточка заявки. Доступна только владельцу: фильтр по `user_id` стоит внутри "
           "SQL-запроса, поэтому чужой `public_id` даёт 404 (защита от IDOR).",
@@ -504,9 +512,11 @@ DESCRIPTION = """\
 база не даёт войти. Сессия может быть неподтверждённой (`verified=false`):
 такая сессия не даёт доступа ни к чему, пока не введён второй фактор.
 
-**Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — всё
-перечисленное плюс управление товарами, заявками и пользователями.
-Роль выдаётся только скриптом `scripts/seed.py`, через HTTP — никогда.
+**Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — сотрудник;
+его должность (`staff_role`: superadmin, content_editor, order_manager, support,
+finance) проверяется на сервере при каждом запросе. Должность выдаётся только
+суперадминистратором после включения второму сотруднику TOTP или passkey.
+Чужая операция получает 404 и запись `admin.permission` в аудите.
 
 **Деньги.** Целое число копеек. Цена и сумма заявки считаются исключительно
 на сервере из БД: клиент присылает только `product_id` и количество.

@@ -3,14 +3,22 @@
 <h1>Пользователи <span class="muted small">({{ total }})</span></h1>
 
 <table>
-  <thead><tr><th>ID</th><th>E-mail</th><th>Имя</th><th>Роль</th><th>Активен</th><th>Создан</th><th>Изменить</th></tr></thead>
+  <thead><tr><th>ID</th><th>E-mail</th><th>Имя</th><th>Доступ</th><th>2FA</th><th>Активен</th><th>Создан</th><th>Изменить</th></tr></thead>
   <tbody>
   {% for u in users %}
     <tr>
       <td>{{ u.id }}</td>
       <td>{{ u.email_plain }}</td>
       <td>{{ u.display_name_plain }}</td>
-      <td><span class="badge">{{ u.role }}</span></td>
+      <td>
+        {% if u.role == 'admin' %}
+          <span class="badge">сотрудник</span><br>
+          <span class="small">{{ staff_role_labels.get(u.staff_role, u.staff_role or '—') }}</span>
+        {% else %}
+          <span class="badge">покупатель</span>
+        {% endif %}
+      </td>
+      <td>{{ 'TOTP' if u.totp_enabled else 'нет' }}</td>
       <td>{{ 'да' if u.is_active else 'нет' }}</td>
       <td class="small">{{ u.created_at.strftime('%d.%m.%Y') }}</td>
       <td>
@@ -19,9 +27,15 @@
         {% else %}
         <form method="post" action="{{ admin_base }}/users/{{ u.id }}" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <select name="role">
-            <option value="user" {% if u.role == 'user' %}selected{% endif %}>user</option>
-            <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>admin</option>
+          <select name="role" aria-label="Тип доступа">
+            <option value="user" {% if u.role == 'user' %}selected{% endif %}>покупатель</option>
+            <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>сотрудник</option>
+          </select>
+          <select name="staff_role" aria-label="Должность сотрудника">
+            <option value="">— должность —</option>
+            {% for code in staff_roles %}
+              <option value="{{ code }}" {% if u.staff_role == code %}selected{% endif %}>{{ staff_role_labels[code] }}</option>
+            {% endfor %}
           </select>
           <label class="check small">
             <input type="checkbox" name="is_active" {% if u.is_active %}checked{% endif %}> активен
@@ -42,5 +56,10 @@
   {% endfor %}
 </nav>
 {% endif %}
-<p class="muted small">Изменение роли и блокировка требуют повторного ввода пароля.</p>
+<p class="muted small">
+  Изменение доступа и блокировка требуют повторного ввода пароля. Должность
+  сотрудника можно выдать только после включения TOTP или passkey; после
+  изменения все сессии сотрудника завершаются. Права проверяются на сервере
+  при каждом запросе.
+</p>
 {% endblock %}

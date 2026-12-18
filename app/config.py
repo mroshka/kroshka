@@ -253,6 +253,16 @@ class Settings:
             raise RuntimeError("TRUSTED_HOSTS is required in production (e.g. 'bakery.example.com')")
         else:
             self.trusted_hosts = ["localhost", "127.0.0.1", "testserver"]
+        # --- внешние оповещения о критичных событиях аудита ---
+        # Необязательный generic webhook. URL — секрет (в нём часто токен),
+        # поэтому не логируется и не выводится. В prod разрешён только HTTPS.
+        self.security_alert_webhook: str = os.getenv("SECURITY_ALERT_WEBHOOK", "").strip()
+        self.security_alert_webhook_secret: str = os.getenv(
+            "SECURITY_ALERT_WEBHOOK_SECRET", ""
+        ).strip()
+        if self.security_alert_webhook and self.is_prod and not self.security_alert_webhook.startswith("https://"):
+            raise RuntimeError("SECURITY_ALERT_WEBHOOK must use https:// in production")
+
         self.allow_register: bool = _bool("ALLOW_REGISTER", True)
         # Потолок размера тела запроса: наши формы — единицы килобайт,
         # 1 МиБ с запасом. Нужен против «залил 50 МБ в форму» (см. app/limits.py).

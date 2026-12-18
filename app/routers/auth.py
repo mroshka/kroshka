@@ -254,11 +254,21 @@ async def login(
     # Режим «только passkey»: если у админа есть ключ, пароль и TOTP больше
     # не принимаются. Именно это закрывает фишинг: поддельная страница может
     # украсть пароль и код, но не подпись WebAuthn.
-    if (
-        settings.admin_passkey_only
-        and authed.role == ROLE_ADMIN
+    admin_has_passkey = (
+        authed.role == ROLE_ADMIN
+        and passkey_engine.AVAILABLE
+        and settings.passkey_enabled
         and passkey_engine.count_for_user(db, authed.id) > 0
-    ):
+    )
+    # Пароль не может быть единственным фактором для админа с passkey:
+    # если TOTP у него нет, require_admin_2fa разрешил бы панель «по наличию
+    # ключа», но сам ключ при таком входе не проверялся. Поэтому сразу требуем
+    # церемонию WebAuthn. ADMIN_PASSKEY_ONLY распространяет это правило и на
+    # аккаунты с TOTP.
+    passkey_required = admin_has_passkey and (
+        settings.admin_passkey_only or (settings.require_admin_2fa and not authed.totp_enabled)
+    )
+    if passkey_required:
         audit(db, request, "login.passkey_required", outcome="deny", actor=authed)
         return render(
             request,

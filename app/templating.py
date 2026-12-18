@@ -140,4 +140,6 @@ def render(request: Request, name: str, status_code: int = 200, **ctx: Any) -> H
     ctx.setdefault("flash", getattr(request.state, "flash", None))
     ctx.setdefault("request_id", getattr(request.state, "request_id", ""))
     ctx.setdefault("csp_nonce", getattr(request.state, "csp_nonce", ""))
+    ctx.setdefault("permissions", getattr(request.state, "permissions", frozenset()))
+    ctx.setdefault("staff_role_label", getattr(request.state, "staff_role_label", ""))
     return templates.TemplateResponse(request, name, ctx, status_code=status_code)

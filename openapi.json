@@ -3,7 +3,7 @@
   "info": {
     "title": "Крошка — API",
     "version": "1.0.0",
-    "description": "Сайт пекарни: витрина, заявки, личный кабинет и админ-панель.\n\n**Как устроен API.** Интерфейс — серверный рендеринг HTML без JavaScript.\nВсе изменяющие операции принимают `application/x-www-form-urlencoded`\n(обычная HTML-форма) и отвечают редиректом `303` (паттерн PRG), поэтому\nописаны здесь как form-эндпоинты, а не как JSON.\n\n**CSRF.** Любой `POST` обязан содержать поле `csrf_token` — HMAC-токен,\nпривязанный к серверной сессии. Без него ответ `403`. Токен лежит в скрытом\nполе каждой формы; для анонимных форм (вход, регистрация) выпускается\nотдельный подписанный токен.\n\n**Аутентификация.** Cookie `sid` (в продакшене `__Host-sid`): `HttpOnly`,\n`Secure`, `SameSite=Lax`. В БД хранится только `sha256` от токена — украденная\nбаза не даёт войти. Сессия может быть неподтверждённой (`verified=false`):\nтакая сессия не даёт доступа ни к чему, пока не введён второй фактор.\n\n**Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — всё\nперечисленное плюс управление товарами, заявками и пользователями.\nРоль выдаётся только скриптом `scripts/seed.py`, через HTTP — никогда.\n\n**Деньги.** Целое число копеек. Цена и сумма заявки считаются исключительно\nна сервере из БД: клиент присылает только `product_id` и количество.\n\n**Главный сценарий задания.** Посетитель отправляет заявку (`POST /orders`) →\nадминистратор видит её в `GET /admin/orders` и меняет статус\n(`POST /admin/orders/{order_id}/status`) по конечному автомату\n`new → confirmed → baking → ready → done`, с возможной отменой на любом шаге\nдо `done`.\n",
+    "description": "Сайт пекарни: витрина, заявки, личный кабинет и админ-панель.\n\n**Как устроен API.** Интерфейс — серверный рендеринг HTML без JavaScript.\nВсе изменяющие операции принимают `application/x-www-form-urlencoded`\n(обычная HTML-форма) и отвечают редиректом `303` (паттерн PRG), поэтому\nописаны здесь как form-эндпоинты, а не как JSON.\n\n**CSRF.** Любой `POST` обязан содержать поле `csrf_token` — HMAC-токен,\nпривязанный к серверной сессии. Без него ответ `403`. Токен лежит в скрытом\nполе каждой формы; для анонимных форм (вход, регистрация) выпускается\nотдельный подписанный токен.\n\n**Аутентификация.** Cookie `sid` (в продакшене `__Host-sid`): `HttpOnly`,\n`Secure`, `SameSite=Lax`. В БД хранится только `sha256` от токена — украденная\nбаза не даёт войти. Сессия может быть неподтверждённой (`verified=false`):\nтакая сессия не даёт доступа ни к чему, пока не введён второй фактор.\n\n**Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — сотрудник;\nего должность (`staff_role`: superadmin, content_editor, order_manager, support,\nfinance) проверяется на сервере при каждом запросе. Должность выдаётся только\nсуперадминистратором после включения второму сотруднику TOTP или passkey.\nЧужая операция получает 404 и запись `admin.permission` в аудите.\n\n**Деньги.** Целое число копеек. Цена и сумма заявки считаются исключительно\nна сервере из БД: клиент присылает только `product_id` и количество.\n\n**Главный сценарий задания.** Посетитель отправляет заявку (`POST /orders`) →\nадминистратор видит её в `GET /admin/orders` и меняет статус\n(`POST /admin/orders/{order_id}/status`) по конечному автомату\n`new → confirmed → baking → ready → done`, с возможной отменой на любом шаге\nдо `done`.\n",
     "license": {
       "name": "Учебный проект"
     }
@@ -306,7 +306,7 @@
             "$ref": "#/components/responses/TooManyRequests"
           }
         },
-        "description": "Показывает бронь по публичному номеру. Номер случайный, а не id, и просмотр ограничен по IP: без лимита 24 бита номера перебираются скриптом за часы, а в брони лежат имя и телефон. Неизвестный номер — 404, превышение лимита — 429.",
+        "description": "Показывает бронь по публичному номеру. Новые номера содержат 64 бита энтропии (ST- + 16 hex), старые короткие ссылки остаются читаемыми. Просмотр дополнительно ограничен по IP. Неизвестный номер — 404, превышение лимита — 429.",
         "parameters": [
           {
             "name": "public_id",
@@ -314,7 +314,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^ST-[0-9A-F]{6}$"
+              "pattern": "^ST-(?:[0-9A-F]{6}|[0-9A-F]{16})$"
             }
           }
         ],
@@ -746,6 +746,56 @@
           }
         },
         "description": "Отзывает все сессии пользователя, включая текущую.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/CsrfOnlyForm"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/account/sessions/{session_id}/revoke": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Завершить одну сессию",
+        "operationId": "post_account_sessions_session_id_revoke",
+        "responses": {
+          "303": {
+            "$ref": "#/components/responses/Redirect"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "description": "Отзывает выбранную активную сессию. Чужой session_id даёт 404: фильтр по user_id стоит внутри SQL-запроса. Если завершается текущая сессия, cookie очищается.",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "id сессии (32 hex)"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2355,7 +2405,13 @@
             "maxLength": 16,
             "minLength": 1,
             "type": "string",
-            "description": "роль пользователя"
+            "description": "user — покупатель; admin — сотрудник"
+          },
+          "staff_role": {
+            "default": "",
+            "maxLength": 32,
+            "type": "string",
+            "description": "должность сотрудника: superadmin, content_editor, order_manager, support, finance; обязательна для role=admin"
           },
           "is_active": {
             "default": false,

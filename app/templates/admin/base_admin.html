@@ -3,13 +3,13 @@
 <div class="admin">
   <aside class="admin-nav">
     <h2>Админка</h2>
-    <a href="{{ admin_base }}/">Сводка</a>
-    <a href="{{ admin_base }}/products">Меню</a>
-    <a href="{{ admin_base }}/orders">Заказы</a>
-    <a href="{{ admin_base }}/reservations">Брони</a>
-    <a href="{{ admin_base }}/users">Пользователи</a>
-    <a href="{{ admin_base }}/audit">Журнал</a>
-    <p class="muted small">Вы вошли как<br><strong>{{ admin.email_plain }}</strong></p>
+    {% if 'dashboard.view' in permissions %}<a href="{{ admin_base }}/">Сводка</a>{% endif %}
+    {% if 'products.view' in permissions %}<a href="{{ admin_base }}/products">Меню</a>{% endif %}
+    {% if 'orders.view' in permissions %}<a href="{{ admin_base }}/orders">Заказы</a>{% endif %}
+    {% if 'reservations.view' in permissions %}<a href="{{ admin_base }}/reservations">Брони</a>{% endif %}
+    {% if 'users.manage' in permissions %}<a href="{{ admin_base }}/users">Пользователи</a>{% endif %}
+    {% if 'audit.view' in permissions %}<a href="{{ admin_base }}/audit">Журнал</a>{% endif %}
+    <p class="muted small">Вы вошли как<br><strong>{{ admin.email_plain }}</strong><br>{{ staff_role_label }}</p>
   </aside>
   <section class="admin-body">
     {% block admin_content %}{% endblock %}

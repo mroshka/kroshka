@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from .. import admin_shield
+from .. import admin_shield, passkeys
 from ..auth import (
     audit,
     authenticate,
@@ -24,14 +24,27 @@ from ..auth import (
     grant_sudo,
     note_sensitive_failure,
     revoke_all_user_sessions,
+    verify_audit_chain,
 )
 from ..config import settings
-from ..deps import DbDep, csrf_protect, require_admin, require_sudo
+from ..deps import DbDep, csrf_protect, require_admin, require_permission
 from ..models import (
     ORDER_TRANSITIONS,
+    PERM_AUDIT_VIEW,
+    PERM_DASHBOARD_VIEW,
+    PERM_FINANCE_VIEW,
+    PERM_ORDERS_MANAGE,
+    PERM_ORDERS_VIEW,
+    PERM_PRODUCTS_MANAGE,
+    PERM_PRODUCTS_VIEW,
+    PERM_RESERVATIONS_MANAGE,
+    PERM_RESERVATIONS_VIEW,
+    PERM_USERS_MANAGE,
     RESERVATION_STATUSES,
     RESERVATION_TRANSITIONS,
     ROLE_ADMIN,
+    STAFF_ROLE_LABELS,
+    STAFF_ROLES,
     AuditLog,
     IntrusionStrike,
     Order,
@@ -42,6 +55,7 @@ from ..models import (
     TrustedDevice,
     User,
     UserSession,
+    permissions_for,
     utcnow,
 )
 from ..schemas import (
@@ -55,8 +69,25 @@ from ..templating import render
 router = APIRouter()
 
 AdminDep = Annotated[User, Depends(require_admin)]
-SudoDep = Annotated[User, Depends(require_sudo)]
 CsrfDep = Annotated[None, Depends(csrf_protect)]
+
+# Каждый маршрут получает только своё атомарное право. Изменения дополнительно
+# требуют свежего подтверждения пароля (sudo).
+DashboardDep = Annotated[User, Depends(require_permission(PERM_DASHBOARD_VIEW))]
+ProductsView = Annotated[User, Depends(require_permission(PERM_PRODUCTS_VIEW))]
+ProductsManage = Annotated[User, Depends(require_permission(PERM_PRODUCTS_MANAGE))]
+ProductsManageSudo = Annotated[
+    User, Depends(require_permission(PERM_PRODUCTS_MANAGE, sudo=True))
+]
+OrdersView = Annotated[User, Depends(require_permission(PERM_ORDERS_VIEW))]
+OrdersManageSudo = Annotated[User, Depends(require_permission(PERM_ORDERS_MANAGE, sudo=True))]
+ReservationsView = Annotated[User, Depends(require_permission(PERM_RESERVATIONS_VIEW))]
+ReservationsManageSudo = Annotated[
+    User, Depends(require_permission(PERM_RESERVATIONS_MANAGE, sudo=True))
+]
+UsersManage = Annotated[User, Depends(require_permission(PERM_USERS_MANAGE))]
+UsersManageSudo = Annotated[User, Depends(require_permission(PERM_USERS_MANAGE, sudo=True))]
+AuditView = Annotated[User, Depends(require_permission(PERM_AUDIT_VIEW))]
 
 PAGE_SIZE = 25
 
@@ -73,72 +104,100 @@ def _page(raw: str | None) -> int:
 # ---------------------------------------------------------------------------
 @router.get("")
 @router.get("/")
-def dashboard(request: Request, db: DbDep, admin: AdminDep):
-    stats = {
-        "orders_new": db.scalar(select(func.count(Order.id)).where(Order.status == "new")) or 0,
-        "orders_total": db.scalar(select(func.count(Order.id))) or 0,
-        "users_total": db.scalar(select(func.count(User.id))) or 0,
-        "products_active": db.scalar(select(func.count(Product.id)).where(Product.is_active.is_(True))) or 0,
-        "revenue_cents": db.scalar(
-            select(func.coalesce(func.sum(Order.total_cents), 0)).where(Order.status.in_(("done", "ready", "baking", "confirmed")))
-        )
-        or 0,
-    }
-    recent = db.scalars(select(Order).order_by(Order.created_at.desc()).limit(10)).all()
+def dashboard(request: Request, db: DbDep, admin: DashboardDep):
+    perms = permissions_for(admin)
+    can_orders = PERM_ORDERS_VIEW in perms
+    can_finance = PERM_FINANCE_VIEW in perms
+    can_security = PERM_AUDIT_VIEW in perms
 
-    # --- блок «Безопасность»: состояние Admin Shield прямо на дашборде ---
-    day_ago = utcnow() - timedelta(hours=24)
-    security = {
-        "locked": admin_shield.is_locked(),
-        "blocked": admin_shield.blocked_ips(db),
-        "strikes_24h": db.scalar(
-            select(func.count(IntrusionStrike.id)).where(IntrusionStrike.ts >= day_ago)
-        )
-        or 0,
-        "failed_24h": db.scalar(
-            select(func.count(AuditLog.id)).where(
-                AuditLog.event.in_(("login.fail", "login.admin_locked", "admin.sudo_required")),
-                AuditLog.ts >= day_ago,
-            )
-        )
-        or 0,
-        "admin_sessions": db.scalar(
-            select(func.count(UserSession.id)).where(
-                UserSession.user_id == admin.id,
-                UserSession.revoked_at.is_(None),
-                UserSession.expires_at > utcnow(),
-            )
-        )
-        or 0,
-        "last_admin_login": db.scalar(
-            select(AuditLog)
-            .where(AuditLog.event == "login.admin_ok")
-            .order_by(AuditLog.id.desc())
-            .limit(1)
-        ),
-        "session_minutes": settings.admin_session_minutes,
-        "idle_minutes": settings.admin_idle_minutes,
-        # Новые слои: периметр и passkeys. Показываем, что они реально работают,
-        # а не «включены в конфиге».
-        "perimeter_24h": db.scalar(
-            select(func.count(AuditLog.id)).where(
-                AuditLog.event.like("admin.perimeter.%"), AuditLog.ts >= day_ago
-            )
-        )
-        or 0,
-        "admin_logins_24h": db.scalar(
-            select(func.count(AuditLog.id)).where(
-                AuditLog.event.in_(("login.admin_ok", "login.admin_passkey_ok")),
-                AuditLog.ts >= day_ago,
-            )
-        )
-        or 0,
-        "passkeys": db.scalar(select(func.count(Passkey.id))) or 0,
-        "new_devices_24h": db.scalar(
-            select(func.count(TrustedDevice.id)).where(TrustedDevice.created_at >= day_ago)
-        )
-        or 0,
+    stats = {
+        "orders_new": 0,
+        "orders_total": 0,
+        "users_total": 0,
+        "products_active": 0,
+        "revenue_cents": 0,
     }
+    if can_orders or can_finance:
+        stats["orders_new"] = (
+            db.scalar(select(func.count(Order.id)).where(Order.status == "new")) or 0
+        )
+        stats["orders_total"] = db.scalar(select(func.count(Order.id))) or 0
+    if can_finance:
+        stats["revenue_cents"] = (
+            db.scalar(
+                select(func.coalesce(func.sum(Order.total_cents), 0)).where(
+                    Order.status.in_(("done", "ready", "baking", "confirmed"))
+                )
+            )
+            or 0
+        )
+    if PERM_USERS_MANAGE in perms:
+        stats["users_total"] = db.scalar(select(func.count(User.id))) or 0
+    if PERM_PRODUCTS_VIEW in perms:
+        stats["products_active"] = (
+            db.scalar(select(func.count(Product.id)).where(Product.is_active.is_(True))) or 0
+        )
+
+    # Финансы не получают список клиентов и их e-mail — только суммы.
+    recent = (
+        db.scalars(select(Order).order_by(Order.created_at.desc()).limit(10)).all()
+        if can_orders
+        else []
+    )
+
+    # Блок «Безопасность» доступен только должности с правом просмотра аудита.
+    security = {}
+    if can_security:
+        day_ago = utcnow() - timedelta(hours=24)
+        security = {
+            "locked": admin_shield.is_locked(),
+            "blocked": admin_shield.blocked_ips(db),
+            "strikes_24h": db.scalar(
+                select(func.count(IntrusionStrike.id)).where(IntrusionStrike.ts >= day_ago)
+            )
+            or 0,
+            "failed_24h": db.scalar(
+                select(func.count(AuditLog.id)).where(
+                    AuditLog.event.in_(("login.fail", "login.admin_locked", "admin.sudo_required")),
+                    AuditLog.ts >= day_ago,
+                )
+            )
+            or 0,
+            "admin_sessions": db.scalar(
+                select(func.count(UserSession.id)).where(
+                    UserSession.user_id == admin.id,
+                    UserSession.revoked_at.is_(None),
+                    UserSession.expires_at > utcnow(),
+                )
+            )
+            or 0,
+            "last_admin_login": db.scalar(
+                select(AuditLog)
+                .where(AuditLog.event == "login.admin_ok")
+                .order_by(AuditLog.id.desc())
+                .limit(1)
+            ),
+            "session_minutes": settings.admin_session_minutes,
+            "idle_minutes": settings.admin_idle_minutes,
+            "perimeter_24h": db.scalar(
+                select(func.count(AuditLog.id)).where(
+                    AuditLog.event.like("admin.perimeter.%"), AuditLog.ts >= day_ago
+                )
+            )
+            or 0,
+            "admin_logins_24h": db.scalar(
+                select(func.count(AuditLog.id)).where(
+                    AuditLog.event.in_(("login.admin_ok", "login.admin_passkey_ok")),
+                    AuditLog.ts >= day_ago,
+                )
+            )
+            or 0,
+            "passkeys": db.scalar(select(func.count(Passkey.id))) or 0,
+            "new_devices_24h": db.scalar(
+                select(func.count(TrustedDevice.id)).where(TrustedDevice.created_at >= day_ago)
+            )
+            or 0,
+        }
 
     return render(
         request,
@@ -155,18 +214,18 @@ def dashboard(request: Request, db: DbDep, admin: AdminDep):
 # Товары
 # ---------------------------------------------------------------------------
 @router.get("/products")
-def products_list(request: Request, db: DbDep, admin: AdminDep):
+def products_list(request: Request, db: DbDep, admin: ProductsView):
     products = db.scalars(select(Product).order_by(Product.id.desc())).all()
     return render(request, "admin/products.html", page="admin", admin=admin, products=products)
 
 
 @router.get("/products/new")
-def product_new_page(request: Request, admin: AdminDep):
+def product_new_page(request: Request, admin: ProductsManage):
     return render(request, "admin/product_form.html", page="admin", admin=admin, product=None, form={})
 
 
 @router.post("/products/new")
-async def product_create(request: Request, db: DbDep, admin: SudoDep, _csrf: CsrfDep):
+async def product_create(request: Request, db: DbDep, admin: ProductsManageSudo, _csrf: CsrfDep):
     form = await request.form()
     raw = {
         "name": form.get("name") or "",
@@ -216,7 +275,7 @@ async def product_create(request: Request, db: DbDep, admin: SudoDep, _csrf: Csr
 
 
 @router.get("/products/{product_id}/edit")
-def product_edit_page(product_id: int, request: Request, db: DbDep, admin: AdminDep):
+def product_edit_page(product_id: int, request: Request, db: DbDep, admin: ProductsManage):
     product = db.get(Product, product_id)
     if product is None:
         raise HTTPException(status_code=404)
@@ -232,7 +291,7 @@ def product_edit_page(product_id: int, request: Request, db: DbDep, admin: Admin
 
 
 @router.post("/products/{product_id}/edit")
-async def product_update(product_id: int, request: Request, db: DbDep, admin: SudoDep, _csrf: CsrfDep):
+async def product_update(product_id: int, request: Request, db: DbDep, admin: ProductsManageSudo, _csrf: CsrfDep):
     product = db.get(Product, product_id)
     if product is None:
         raise HTTPException(status_code=404)
@@ -294,7 +353,7 @@ async def product_delete(
     product_id: int,
     request: Request,
     db: DbDep,
-    admin: SudoDep,  # удаление — только после повторного ввода пароля
+    admin: ProductsManageSudo,  # удаление — только после повторного ввода пароля
     _csrf: CsrfDep,
 ):
     product = db.get(Product, product_id)
@@ -311,7 +370,7 @@ async def product_delete(
 # Заказы
 # ---------------------------------------------------------------------------
 @router.get("/orders")
-def orders_list(request: Request, db: DbDep, admin: AdminDep, status: str | None = None, p: str | None = None):
+def orders_list(request: Request, db: DbDep, admin: OrdersView, status: str | None = None, p: str | None = None):
     page = _page(p)
     stmt = select(Order).options(selectinload(Order.items), selectinload(Order.user))
     if status in ("new", "confirmed", "baking", "ready", "done", "cancelled"):
@@ -334,7 +393,7 @@ def orders_list(request: Request, db: DbDep, admin: AdminDep, status: str | None
 
 
 @router.get("/orders/{order_id}")
-def order_view(order_id: int, request: Request, db: DbDep, admin: AdminDep):
+def order_view(order_id: int, request: Request, db: DbDep, admin: OrdersView):
     order = db.scalar(
         select(Order).options(selectinload(Order.items), selectinload(Order.user)).where(Order.id == order_id)
     )
@@ -345,7 +404,7 @@ def order_view(order_id: int, request: Request, db: DbDep, admin: AdminDep):
 
 @router.post("/orders/{order_id}/status")
 async def order_status(
-    order_id: int, request: Request, db: DbDep, admin: SudoDep, _csrf: CsrfDep
+    order_id: int, request: Request, db: DbDep, admin: OrdersManageSudo, _csrf: CsrfDep
 ):
     order = db.get(Order, order_id)
     if order is None:
@@ -384,7 +443,7 @@ async def order_status(
 # Пользователи и роли
 # ---------------------------------------------------------------------------
 @router.get("/users")
-def users_list(request: Request, db: DbDep, admin: AdminDep, p: str | None = None):
+def users_list(request: Request, db: DbDep, admin: UsersManage, p: str | None = None):
     page = _page(p)
     total = db.scalar(select(func.count(User.id))) or 0
     users = db.scalars(
@@ -399,6 +458,8 @@ def users_list(request: Request, db: DbDep, admin: AdminDep, p: str | None = Non
         page_no=page,
         pages=max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE),
         total=total,
+        staff_roles=STAFF_ROLES,
+        staff_role_labels=STAFF_ROLE_LABELS,
     )
 
 
@@ -407,7 +468,7 @@ async def user_update(
     user_id: int,
     request: Request,
     db: DbDep,
-    admin: SudoDep,  # изменение роли/блокировка — только после step-up
+    admin: UsersManageSudo,  # изменение роли/блокировка — только после step-up
     _csrf: CsrfDep,
 ):
     target = db.get(User, user_id)
@@ -424,18 +485,49 @@ async def user_update(
     try:
         data = AdminUserForm(
             role=form.get("role") if isinstance(form.get("role"), str) else "",
+            staff_role=form.get("staff_role") if isinstance(form.get("staff_role"), str) else "",
             is_active=form.get("is_active") == "on",
         )
     except ValidationError as exc:
         flash(request, error_message(exc))
         return RedirectResponse(f"{request.app.state.admin_base}/users", status_code=303)
 
-    old_role, old_active = target.role, target.is_active
+    if data.role == ROLE_ADMIN:
+        if data.staff_role not in STAFF_ROLES:
+            flash(request, "Для сотрудника выберите должность")
+            return RedirectResponse(f"{request.app.state.admin_base}/users", status_code=303)
+        # Обязательный второй фактор: должность нельзя выдать «авансом» до
+        # настройки TOTP или passkey. Проверяем на сервере, а не в шаблоне.
+        has_passkey = (
+            passkeys.AVAILABLE
+            and settings.passkey_enabled
+            and passkeys.count_for_user(db, target.id) > 0
+        )
+        if not target.totp_enabled and not has_passkey:
+            audit(
+                db,
+                request,
+                "admin.user.update",
+                outcome="deny",
+                actor=admin,
+                target=f"user:{target.id}",
+                detail="second factor required",
+            )
+            flash(request, "Сначала сотрудник должен включить TOTP или passkey в своём кабинете")
+            return RedirectResponse(f"{request.app.state.admin_base}/users", status_code=303)
+        new_staff_role: str | None = data.staff_role
+    else:
+        new_staff_role = None
+
+    old_role, old_staff, old_active = target.role, target.staff_role, target.is_active
     target.role = data.role
+    target.staff_role = new_staff_role
     target.is_active = data.is_active
 
-    if not target.is_active or data.role != ROLE_ADMIN:
-        # Понижение прав/блокировка мгновенно гасят все сессии пользователя.
+    # Любое изменение должности/роли/активности мгновенно гасит сессии
+    # сотрудника: новые права применяются только после свежего входа.
+    changed = (old_role, old_staff, old_active) != (target.role, target.staff_role, target.is_active)
+    if changed:
         revoke_all_user_sessions(db, target.id)
 
     audit(
@@ -444,9 +536,12 @@ async def user_update(
         "admin.user.update",
         actor=admin,
         target=f"user:{target.id}",
-        detail=f"role {old_role}->{data.role}, active {old_active}->{data.is_active}",
+        detail=(
+            f"role {old_role}->{data.role}, staff {old_staff or '-'}->{target.staff_role or '-'}, "
+            f"active {old_active}->{data.is_active}, revoked_sessions={changed}"
+        ),
     )
-    flash(request, "Пользователь обновлён")
+    flash(request, "Пользователь обновлён" + ("; его сессии завершены" if changed else ""))
     return RedirectResponse(f"{request.app.state.admin_base}/users", status_code=303)
 
 
@@ -454,7 +549,7 @@ async def user_update(
 # Аудит и step-up
 # ---------------------------------------------------------------------------
 @router.get("/audit")
-def audit_log(request: Request, db: DbDep, admin: AdminDep, p: str | None = None, event: str | None = None):
+def audit_log(request: Request, db: DbDep, admin: AuditView, p: str | None = None, event: str | None = None):
     page = _page(p)
     stmt = select(AuditLog)
     if event and event.replace(".", "").replace("_", "").isalnum() and len(event) <= 64:
@@ -463,6 +558,7 @@ def audit_log(request: Request, db: DbDep, admin: AdminDep, p: str | None = None
     rows = db.scalars(
         stmt.order_by(AuditLog.id.desc()).limit(PAGE_SIZE).offset((page - 1) * PAGE_SIZE)
     ).all()
+    chain_ok, chain_checked, chain_bad_id = verify_audit_chain(db)
     return render(
         request,
         "admin/audit.html",
@@ -473,6 +569,9 @@ def audit_log(request: Request, db: DbDep, admin: AdminDep, p: str | None = None
         page_no=page,
         pages=max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE),
         total=total,
+        chain_ok=chain_ok,
+        chain_checked=chain_checked,
+        chain_bad_id=chain_bad_id,
     )
 
 
@@ -514,7 +613,7 @@ async def confirm_password(request: Request, db: DbDep, admin: AdminDep, _csrf: 
 
 @router.get("/reservations")
 def reservations_list(
-    request: Request, db: DbDep, admin: AdminDep, status: str | None = None, p: str | None = None
+    request: Request, db: DbDep, admin: ReservationsView, status: str | None = None, p: str | None = None
 ):
     page = _page(p)
     stmt = select(Reservation)
@@ -542,7 +641,7 @@ def reservations_list(
 
 @router.post("/reservations/{res_id}/status")
 async def reservation_status(
-    res_id: int, request: Request, db: DbDep, admin: SudoDep, _csrf: CsrfDep
+    res_id: int, request: Request, db: DbDep, admin: ReservationsManageSudo, _csrf: CsrfDep
 ):
     res = db.get(Reservation, res_id)
     if res is None:

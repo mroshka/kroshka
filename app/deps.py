@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from . import auth, passkeys
 from .config import settings
 from .db import get_db
-from .models import ROLE_ADMIN, User, UserSession
+from .models import ROLE_ADMIN, STAFF_ROLE_LABELS, User, UserSession, permissions_for
 from .security import anon_csrf_token, anon_csrf_valid, csrf_valid, safe_next_url
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -47,6 +47,8 @@ def load_context(request: Request, db: DbDep) -> None:
     request.state.session = sess
     request.state.user = None
     request.state.view_user = None
+    request.state.permissions = frozenset()
+    request.state.staff_role_label = ""
 
     # Полусессия после пароля, но до второго фактора: пользователя не подставляем.
     # Это состояние pending_2fa: cookie есть, но она не даёт ни роли, ни доступа
@@ -66,6 +68,10 @@ def load_context(request: Request, db: DbDep) -> None:
         # Деактивированный пользователь теряет доступ немедленно, даже с живой cookie.
         if user is not None and user.is_active:
             request.state.user = user
+            request.state.permissions = permissions_for(user)
+            request.state.staff_role_label = (
+                STAFF_ROLE_LABELS.get(user.staff_role or "", "") if user.role == ROLE_ADMIN else ""
+            )
             request.state.view_user = SimpleNamespace(
                 id=user.id,
                 email=user.email_plain,
@@ -152,6 +158,54 @@ def require_admin(request: Request, db: DbDep, _ctx: ContextDep) -> User:
             headers={"Location": f"/login?next={safe_next_url(request.url.path, '/admin')}"},
         )
     return user
+
+
+def require_permission(permission: str, *, sudo: bool = False):
+    """Фабрика зависимостей: конкретное право сотрудника проверяется на сервере.
+
+    Сначала право (чужая должность получает 404 и запись в аудит), затем при
+    необходимости step-up. Нельзя обойти проверку, скрыв кнопку в интерфейсе
+    или отправив POST вручную.
+    """
+
+    def dependency(
+        request: Request, db: DbDep, user: Annotated[User, Depends(require_admin)]
+    ) -> User:
+        if permission not in permissions_for(user):
+            auth.audit_deny(
+                db,
+                request,
+                "admin.permission",
+                outcome="deny",
+                actor=user,
+                target=request.url.path,
+                detail=f"need={permission}",
+            )
+            raise HTTPException(status_code=404)
+        if sudo:
+            sess: UserSession | None = getattr(request.state, "session", None)
+            if not auth.has_sudo(sess):
+                auth.audit_deny(
+                    db,
+                    request,
+                    "admin.sudo_required",
+                    outcome="deny",
+                    actor=user,
+                    target=request.url.path,
+                )
+                target = (
+                    request.url.path
+                    if request.method in SAFE_METHODS
+                    else str(PurePosixPath(request.url.path).parent)
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_303_SEE_OTHER,
+                    headers={"Location": f"{request.app.state.admin_base}/confirm?next={target}"},
+                )
+        return user
+
+    dependency.__name__ = f"require_permission_{permission.replace('.', '_')}_{'sudo' if sudo else 'view'}"
+    return dependency
 
 
 def require_sudo(request: Request, db: DbDep, user: Annotated[User, Depends(require_admin)]) -> User:

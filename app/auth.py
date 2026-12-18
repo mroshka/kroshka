@@ -1,16 +1,30 @@
 """Жизненный цикл сессий и вход/выход. Вся логика — в одном месте, роутеры её только вызывают."""
 from __future__ import annotations
 
+import hashlib
 import hmac
+import json
+import logging
+import threading
+import urllib.request
 import uuid
 from datetime import timedelta
 
 from fastapi import HTTPException, Request, Response
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import AuditLog, BackupCode, LoginAttempt, SecurityLog, User, UserSession, utcnow
+from .models import (
+    ROLE_ADMIN,
+    AuditLog,
+    BackupCode,
+    LoginAttempt,
+    SecurityLog,
+    User,
+    UserSession,
+    utcnow,
+)
 from .pii import email_index, encrypt_field, ip_index
 from .security import (
     attempts_count,
@@ -29,6 +43,152 @@ from . import admin_shield, twofa
 # ---------------------------------------------------------------------------
 # Аудит
 # ---------------------------------------------------------------------------
+log = logging.getLogger("bakery.audit")
+
+AUDIT_CHAIN_GENESIS = "0" * 64
+_AUDIT_CHAIN_LOCK = threading.Lock()
+# События, о которых внешний webhook узнаёт сразу после commit. В payload
+# намеренно нет e-mail, IP и текста PII — только идентификаторы и хеш записи.
+_ALERT_EVENTS = frozenset(
+    {
+        "admin.user.update",
+        "admin.permission",
+        "admin.sudo_required",
+        "admin.perimeter.host",
+        "admin.perimeter.network",
+        "login.admin_ok",
+        "login.admin_passkey_ok",
+        "login.2fa.blocked",
+        "2fa.reset_cli",
+    }
+)
+
+
+def _audit_key() -> bytes:
+    return hmac.new(
+        settings.secret_key.encode("utf-8"), b"audit-chain-v1", hashlib.sha256
+    ).digest()
+
+
+def _audit_digest(row: AuditLog) -> str:
+    """HMAC канонического представления записи и ссылки на предыдущую."""
+    payload = json.dumps(
+        [
+            row.ts.isoformat(timespec="microseconds"),
+            row.event,
+            row.outcome,
+            row.actor_user_id,
+            row.actor_email or "",
+            row.ip or "",
+            row.user_agent or "",
+            row.target or "",
+            row.detail or "",
+            row.request_id or "",
+            row.prev_hash or "",
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hmac.new(_audit_key(), payload, hashlib.sha256).hexdigest()
+
+
+def seal_audit_entry(db: Session, row: AuditLog) -> AuditLog:
+    """Проставляет prev_hash/entry_hash до вставки записи.
+
+    В PostgreSQL транзакционная advisory-lock сериализует чтение хвоста между
+    воркерами. В одном процессе дополнительно держим threading.Lock (нужен для
+    SQLite, где отдельные процессы не видят этот lock; для одного воркера Render
+    этого достаточно).
+    """
+    if row.ts is None:
+        row.ts = utcnow()
+    with _AUDIT_CHAIN_LOCK:
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 523608741962785})
+        previous = db.scalar(
+            select(AuditLog.entry_hash)
+            .where(AuditLog.entry_hash.is_not(None))
+            .order_by(AuditLog.id.desc())
+            .limit(1)
+        )
+        row.prev_hash = previous or AUDIT_CHAIN_GENESIS
+        row.entry_hash = _audit_digest(row)
+    return row
+
+
+def verify_audit_chain(db: Session) -> tuple[bool, int, int | None]:
+    """Проверяет все запечатанные записи. Возвращает (цел, проверено, id сбоя)."""
+    expected = AUDIT_CHAIN_GENESIS
+    checked = 0
+    rows = db.scalars(
+        select(AuditLog).where(AuditLog.entry_hash.is_not(None)).order_by(AuditLog.id)
+    ).all()
+    for row in rows:
+        if row.prev_hash != expected or not hmac.compare_digest(
+            row.entry_hash or "", _audit_digest(row)
+        ):
+            return False, checked, row.id
+        expected = row.entry_hash
+        checked += 1
+    return True, checked, None
+
+
+def _is_alert_event(event: str, outcome: str, actor: User | None) -> bool:
+    if event in _ALERT_EVENTS or event.startswith("admin.perimeter."):
+        return True
+    if event == "admin.sudo" and outcome == "fail":
+        return True
+    if event == "login.2fa.ok" and actor is not None and actor.role == ROLE_ADMIN:
+        return True
+    return False
+
+
+def alert_signature(body: bytes, secret: str) -> str:
+    """Подпись тела webhook: sha256=HMAC-SHA256(secret, body)."""
+    return "sha256=" + hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+
+
+def _deliver_security_alert(payload: dict) -> None:
+    """Best-effort POST во внешний сервис. Ошибка доставки не ломает запрос."""
+    url = settings.security_alert_webhook
+    if not url:
+        return
+    try:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "kroshka-audit-alert/1.0",
+        }
+        secret = settings.security_alert_webhook_secret
+        if secret:
+            headers["X-Kroshka-Signature"] = alert_signature(body, secret)
+        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(request, timeout=3) as response:  # noqa: S310 - URL из доверенного env
+            response.read(256)
+    except Exception as exc:  # noqa: BLE001 - внешний сервис не должен влиять на сайт
+        log.warning("security alert delivery failed: %s", type(exc).__name__)
+
+
+@event.listens_for(Session, "after_commit")
+def _flush_security_alerts(session: Session) -> None:
+    alerts = session.info.pop("security_alerts", None)
+    if not alerts or not settings.security_alert_webhook:
+        return
+    for payload in alerts:
+        try:
+            threading.Thread(
+                target=_deliver_security_alert, args=(payload,), daemon=True
+            ).start()
+        except RuntimeError:
+            log.warning("security alert thread could not be started")
+
+
+@event.listens_for(Session, "after_rollback")
+def _drop_security_alerts(session: Session) -> None:
+    session.info.pop("security_alerts", None)
+
+
 def _write_audit(
     db: Session,
     request: Request,
@@ -47,23 +207,43 @@ def _write_audit(
     email = (actor.email_plain if actor else actor_email) or ""
     ip = client_ip(request)
 
-    db.add(
-        AuditLog(
-            event=event,
-            outcome=outcome,
-            actor_user_id=actor.id if actor else None,
-            # Журнал — самое долгоживущее место с адресами: только шифротекст.
-            actor_email=encrypt_field(email, owner, field="actor_email") if email else None,
-            ip=encrypt_field(ip, owner, field="ip"),
-            user_agent=encrypt_field(
-                (request.headers.get("user-agent") or "")[:255], owner, field="user_agent"
-            ),
-            target=target[:120],
-            detail=detail[:500],
-            request_id=request_id,
-        )
+    row = AuditLog(
+        ts=utcnow(),
+        event=event,
+        outcome=outcome,
+        actor_user_id=actor.id if actor else None,
+        # Журнал — самое долгоживущее место с адресами: только шифротекст.
+        actor_email=encrypt_field(email, owner, field="actor_email") if email else None,
+        ip=encrypt_field(ip, owner, field="ip"),
+        user_agent=encrypt_field(
+            (request.headers.get("user-agent") or "")[:255], owner, field="user_agent"
+        ),
+        target=target[:120],
+        detail=detail[:500],
+        request_id=request_id,
     )
+    seal_audit_entry(db, row)
+    db.add(row)
+    if _is_alert_event(event, outcome, actor):
+        queue_security_alert(db, row)
     db.flush()
+
+
+def queue_security_alert(db: Session, row: AuditLog) -> None:
+    """Кладёт безопасный payload в очередь Session; уйдёт только после commit."""
+    db.info.setdefault("security_alerts", []).append(
+        {
+            "source": "kroshka",
+            "event": row.event,
+            "outcome": row.outcome,
+            "actor_user_id": row.actor_user_id,
+            "target": row.target,
+            "detail": row.detail,
+            "ts": row.ts.isoformat(timespec="seconds") + "Z",
+            "request_id": row.request_id,
+            "entry_hash": row.entry_hash,
+        }
+    )
 
 
 def audit(

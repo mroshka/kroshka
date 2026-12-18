@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.auth import find_user_by_email
 from app.config import settings
 from app.db import SessionLocal
-from app.models import AuditLog, Order, User
+from app.models import AuditLog, Order, User, UserSession
 
 from .conftest import (
     ADMIN_EMAIL,
@@ -1111,3 +1111,75 @@ def test_totp_management_bruteforce_is_throttled(client):
     assert r.status_code == 429
     with SessionLocal() as session:
         assert find_user_by_email(session, "totp-limit@bakery.test").totp_enabled is False
+
+
+def test_account_lists_and_revokes_active_sessions(client):
+    """В кабинете видны свои сессии; чужую отозвать нельзя, свою — можно."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.security import token_fingerprint
+
+    email = "sessions@bakery.test"
+    user_id = make_user(email)
+    other = TestClient(app)
+    try:
+        assert login(other, email, USER_PASSWORD).status_code == 303
+        assert login(client, email, USER_PASSWORD).status_code == 303
+
+        page = client.get("/account").text
+        assert "Активные сессии" in page
+        assert "это устройство" in page
+
+        with SessionLocal() as session:
+            rows = session.scalars(
+                select(UserSession).where(
+                    UserSession.user_id == user_id, UserSession.revoked_at.is_(None)
+                )
+            ).all()
+            assert len(rows) == 2
+            current = next(
+                row
+                for row in rows
+                if row.token_hash == token_fingerprint(client.cookies.get(settings.cookie_name))
+            )
+            other_session = next(row for row in rows if row.id != current.id)
+            other_id, current_id = other_session.id, current.id
+
+        token = csrf(client, "/account")
+        r = client.post(
+            f"/account/sessions/{other_id}/revoke",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert other.get("/account", follow_redirects=False).status_code == 303
+
+        # Чужой пользователь не может отозвать даже известный ему id сессии.
+        make_user("sessions-intruder@bakery.test")
+        intruder = TestClient(app)
+        try:
+            assert login(intruder, "sessions-intruder@bakery.test", USER_PASSWORD).status_code == 303
+            intruder_token = csrf(intruder, "/account")
+            r = intruder.post(
+                f"/account/sessions/{current_id}/revoke",
+                data={"csrf_token": intruder_token},
+                follow_redirects=False,
+            )
+            assert r.status_code == 404
+        finally:
+            intruder.close()
+        assert client.get("/account").status_code == 200
+
+        # Завершение собственной сессии очищает cookie и требует войти заново.
+        token = csrf(client, "/account")
+        r = client.post(
+            f"/account/sessions/{current_id}/revoke",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert r.headers["location"] == "/login"
+        assert client.get("/account", follow_redirects=False).status_code == 303
+    finally:
+        other.close()

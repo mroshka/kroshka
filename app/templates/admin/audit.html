@@ -2,6 +2,16 @@
 {% block admin_content %}
 <h1>Журнал безопасности <span class="muted small">({{ total }})</span></h1>
 
+{% if chain_ok %}
+  <p><span class="badge st-ready">цепочка целостности проверена</span>
+    <span class="muted small">запечатанных записей: {{ chain_checked }}</span></p>
+{% else %}
+  <div class="notice notice-warn">
+    <strong>Целостность журнала нарушена:</strong> запись №{{ chain_bad_id }} не совпадает
+    с подписью или цепочкой. Не очищайте журнал; сохраните копию БД и разберите инцидент.
+  </div>
+{% endif %}
+
 <form method="get" action="{{ admin_base }}/audit" class="order-box">
   <label class="grow">Событие (например, login.fail)
     <input type="text" name="event" maxlength="64" value="{{ event_filter }}">

@@ -20,9 +20,11 @@ info:
     база не даёт войти. Сессия может быть неподтверждённой (`verified=false`):
     такая сессия не даёт доступа ни к чему, пока не введён второй фактор.
 
-    **Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — всё
-    перечисленное плюс управление товарами, заявками и пользователями.
-    Роль выдаётся только скриптом `scripts/seed.py`, через HTTP — никогда.
+    **Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — сотрудник;
+    его должность (`staff_role`: superadmin, content_editor, order_manager, support,
+    finance) проверяется на сервере при каждом запросе. Должность выдаётся только
+    суперадминистратором после включения второму сотруднику TOTP или passkey.
+    Чужая операция получает 404 и запись `admin.permission` в аудите.
 
     **Деньги.** Целое число копеек. Цена и сумма заявки считаются исключительно
     на сервере из БД: клиент присылает только `product_id` и количество.
@@ -222,16 +224,16 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
-      description: 'Показывает бронь по публичному номеру. Номер случайный, а не id, и просмотр ограничен
-        по IP: без лимита 24 бита номера перебираются скриптом за часы, а в брони лежат имя и телефон.
-        Неизвестный номер — 404, превышение лимита — 429.'
+      description: Показывает бронь по публичному номеру. Новые номера содержат 64 бита энтропии (ST-
+        + 16 hex), старые короткие ссылки остаются читаемыми. Просмотр дополнительно ограничен по IP.
+        Неизвестный номер — 404, превышение лимита — 429.
       parameters:
       - name: public_id
         in: path
         required: true
         schema:
           type: string
-          pattern: ^ST-[0-9A-F]{6}$
+          pattern: ^ST-(?:[0-9A-F]{6}|[0-9A-F]{16})$
       security: []
   /register:
     get:
@@ -496,6 +498,38 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
       description: Отзывает все сессии пользователя, включая текущую.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CsrfOnlyForm'
+      security:
+      - cookieAuth: []
+  /account/sessions/{session_id}/revoke:
+    post:
+      tags:
+      - account
+      summary: Завершить одну сессию
+      operationId: post_account_sessions_session_id_revoke
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+      description: 'Отзывает выбранную активную сессию. Чужой session_id даёт 404: фильтр по user_id стоит
+        внутри SQL-запроса. Если завершается текущая сессия, cookie очищается.'
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: id сессии (32 hex)
       requestBody:
         required: true
         content:
@@ -1455,7 +1489,13 @@ components:
           maxLength: 16
           minLength: 1
           type: string
-          description: роль пользователя
+          description: user — покупатель; admin — сотрудник
+        staff_role:
+          default: ''
+          maxLength: 32
+          type: string
+          description: 'должность сотрудника: superadmin, content_editor, order_manager, support, finance;
+            обязательна для role=admin'
         is_active:
           default: false
           type: boolean

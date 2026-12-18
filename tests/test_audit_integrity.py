@@ -1,0 +1,116 @@
+"""Целостность журнала аудита и внешние оповещения о критичных событиях."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+
+from sqlalchemy import delete, select
+
+from app import auth
+from app.auth import verify_audit_chain
+from app.config import settings
+from app.db import SessionLocal
+from app.models import AuditLog
+
+from .conftest import ADMIN_EMAIL, ADMIN_PASSWORD, login, make_admin, make_user
+
+
+def _fail_login(client, email: str) -> None:
+    login(client, email, "wrong-password")
+
+
+def test_audit_entries_are_sealed_and_chain_verifies(client):
+    make_user("audit-a@bakery.test")
+    _fail_login(client, "audit-a@bakery.test")
+    _fail_login(client, "audit-a@bakery.test")
+
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(AuditLog).where(AuditLog.entry_hash.is_not(None)).order_by(AuditLog.id)
+        ).all()
+        assert len(rows) >= 2
+        assert all(row.prev_hash and row.entry_hash for row in rows)
+        ok, checked, bad_id = verify_audit_chain(db)
+        assert ok is True
+        assert checked == len(rows)
+        assert bad_id is None
+
+
+def test_tampered_audit_entry_is_detected(client):
+    make_user("audit-tamper@bakery.test")
+    _fail_login(client, "audit-tamper@bakery.test")
+
+    with SessionLocal() as db:
+        row = db.scalar(select(AuditLog).where(AuditLog.entry_hash.is_not(None)))
+        assert row is not None
+        row_id = row.id
+        row.detail = "подделанные детали"
+        db.commit()
+
+    with SessionLocal() as db:
+        ok, _checked, bad_id = verify_audit_chain(db)
+        assert ok is False
+        assert bad_id == row_id
+
+
+def test_deleted_audit_entry_breaks_chain(client):
+    make_user("audit-del@bakery.test")
+    _fail_login(client, "audit-del@bakery.test")
+    _fail_login(client, "audit-del@bakery.test")
+
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(AuditLog).where(AuditLog.entry_hash.is_not(None)).order_by(AuditLog.id)
+        ).all()
+        assert len(rows) >= 2
+        first_id = rows[0].id
+        db.execute(delete(AuditLog).where(AuditLog.id == first_id))
+        db.commit()
+
+    with SessionLocal() as db:
+        ok, _checked, bad_id = verify_audit_chain(db)
+        assert ok is False
+        assert bad_id is not None and bad_id != first_id
+
+
+def test_critical_event_queues_signed_webhook_payload(client, monkeypatch):
+    """Смена ролей/вход админа уходят во внешний webhook после commit, без PII."""
+    make_admin()
+    captured: list[dict] = []
+
+    class InlineThread:
+        def __init__(self, target, args=(), daemon=None):
+            self.target = target
+            self.args = args
+
+        def start(self):
+            self.target(*self.args)
+
+    monkeypatch.setattr(auth, "threading", type("T", (), {"Thread": InlineThread}))
+    monkeypatch.setattr(auth, "_deliver_security_alert", lambda payload: captured.append(payload))
+    monkeypatch.setattr(settings, "security_alert_webhook", "https://alerts.example/hook")
+
+    assert login(client, ADMIN_EMAIL, ADMIN_PASSWORD).status_code == 303
+    assert captured, "критичное событие не попало в webhook"
+    event = next(p for p in captured if p["event"] == "login.admin_ok")
+    assert event["outcome"] == "ok"
+    assert len(event["entry_hash"]) == 64
+    assert set(event) == {
+        "source",
+        "event",
+        "outcome",
+        "actor_user_id",
+        "target",
+        "detail",
+        "ts",
+        "request_id",
+        "entry_hash",
+    }
+    assert ADMIN_EMAIL not in str(event)
+    assert "https://alerts.example" not in str(event)
+
+
+def test_webhook_signature_is_hmac_sha256():
+    body = b'{"event":"admin.user.update"}'
+    expected = "sha256=" + hmac.new(b"secret", body, hashlib.sha256).hexdigest()
+    assert auth.alert_signature(body, "secret") == expected
