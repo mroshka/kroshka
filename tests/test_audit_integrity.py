@@ -10,9 +10,18 @@ from app import auth
 from app.auth import verify_audit_chain
 from app.config import settings
 from app.db import SessionLocal
-from app.models import AuditLog
+from app.models import AppSetting, AuditLog
 
-from .conftest import ADMIN_EMAIL, ADMIN_PASSWORD, login, make_admin, make_user
+from .conftest import (
+    ADMIN_EMAIL,
+    ADMIN_PASSWORD,
+    USER_PASSWORD,
+    csrf,
+    login,
+    make_admin,
+    make_user,
+    sudo,
+)
 
 
 def _fail_login(client, email: str) -> None:
@@ -114,3 +123,70 @@ def test_webhook_signature_is_hmac_sha256():
     body = b'{"event":"admin.user.update"}'
     expected = "sha256=" + hmac.new(b"secret", body, hashlib.sha256).hexdigest()
     assert auth.alert_signature(body, "secret") == expected
+
+
+def test_webhook_settings_are_encrypted_saved_and_cleared(client):
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    sudo(client, ADMIN_PASSWORD)
+    token = csrf(client, "/admin/security")
+
+    url = "https://ntfy.sh/kroshka-test-topic-not-real"
+    r = client.post(
+        "/admin/security",
+        data={"action": "save", "url": url, "secret": "hook-secret-value", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+    with SessionLocal() as db:
+        row = db.get(AppSetting, auth.ALERT_SETTING_KEY)
+        assert row is not None
+        assert row.value.startswith("p1.")
+        assert "ntfy.sh" not in row.value and "hook-secret-value" not in row.value
+        resolved_url, resolved_secret, source = auth.load_security_alert_config(db)
+        assert source == "db"
+        assert resolved_url == url
+        assert resolved_secret == "hook-secret-value"
+        assert auth._resolved_alert_config() == (url, "hook-secret-value")
+
+    token = csrf(client, "/admin/security")
+    r = client.post(
+        "/admin/security",
+        data={"action": "clear", "url": "", "secret": "", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        assert db.get(AppSetting, auth.ALERT_SETTING_KEY) is None
+        _url, _secret, source = auth.load_security_alert_config(db)
+        assert source == "none"
+
+
+def test_webhook_settings_reject_insecure_url(client):
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    sudo(client, ADMIN_PASSWORD)
+    token = csrf(client, "/admin/security")
+
+    r = client.post(
+        "/admin/security",
+        data={"action": "save", "url": "http://example.org/hook", "secret": "", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        assert db.get(AppSetting, auth.ALERT_SETTING_KEY) is None
+
+
+def test_only_audit_permission_can_open_webhook_settings(client):
+    make_user("content-alerts@bakery.test", password=USER_PASSWORD, role="admin")
+    with SessionLocal() as db:
+        from app.auth import find_user_by_email
+
+        user = find_user_by_email(db, "content-alerts@bakery.test")
+        user.staff_role = "content_editor"
+        db.commit()
+    client.cookies.clear()
+    login(client, "content-alerts@bakery.test", USER_PASSWORD)
+    assert client.get("/admin/security").status_code == 404

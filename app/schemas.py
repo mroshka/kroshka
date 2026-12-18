@@ -153,6 +153,19 @@ class AdminUserForm(StrictForm):
         return v
 
 
+class SecurityAlertForm(StrictForm):
+    action: str = Field(min_length=4, max_length=8)
+    url: str = Field(default="", max_length=500)
+    secret: str = Field(default="", max_length=256)
+
+    @field_validator("action")
+    @classmethod
+    def _action(cls, v: str) -> str:
+        if v not in ("save", "clear"):
+            raise ValueError("Недопустимое действие")
+        return v
+
+
 def error_message(exc: ValidationError) -> str:
     """Человеческое сообщение без внутренних деталей pydantic."""
     first = exc.errors()[0] if exc.errors() else {}

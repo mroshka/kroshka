@@ -30,6 +30,7 @@ from app.schemas import (  # noqa: E402
     PasswordChangeForm,
     ProfileForm,
     RegisterForm,
+    SecurityAlertForm,
 )
 
 SERVER_URL = "http://127.0.0.1:8000"
@@ -48,6 +49,7 @@ FORM_MODELS = {
     "AdminProductForm": AdminProductForm,
     "AdminOrderStatusForm": AdminOrderStatusForm,
     "AdminUserForm": AdminUserForm,
+    "SecurityAlertForm": SecurityAlertForm,
 }
 
 FIELD_HINTS: dict[tuple[str, str], str] = {
@@ -71,6 +73,9 @@ FIELD_HINTS: dict[tuple[str, str], str] = {
     ("AdminUserForm", "role"): "user — покупатель; admin — сотрудник",
     ("AdminUserForm", "staff_role"): "должность сотрудника: superadmin, content_editor, order_manager, support, finance; обязательна для role=admin",
     ("AdminUserForm", "is_active"): "false — заблокировать вход",
+    ("SecurityAlertForm", "action"): "save — сохранить URL/секрет; clear — удалить настройку из базы",
+    ("SecurityAlertForm", "url"): "HTTPS URL внешнего webhook; для ntfy.sh — длинное случайное имя темы",
+    ("SecurityAlertForm", "secret"): "необязательный секрет HMAC-подписи X-Kroshka-Signature; пусто — оставить прежний для того же URL",
 }
 
 CSRF_PROPERTY = {
@@ -469,6 +474,15 @@ ROUTES: list[Route] = [
           "Кто, что, когда и с какого IP. Отказы в доступе пишутся тоже — отдельным "
           "коммитом, чтобы событие не потерялось при откате транзакции.",
           page=True, auth="admin"),
+    Route("get", "/admin/security", "admin", "Настройка внешних оповещений",
+          "Страница суперадминистратора: статус webhook, источник настройки (БД/env) и форма. "
+          "URL и секрет хранятся в БД зашифрованными; секрет подписи обратно не показывается.",
+          page=True, auth="admin"),
+    Route("post", "/admin/security", "admin", "Сохранить или удалить webhook",
+          "Требует step-up и право audit.view. URL обязателен только для action=save и должен "
+          "быть https:// без логина/пароля в адресе. Событие admin.security.alert_settings "
+          "пишется в аудит без самого URL и секрета.",
+          body="SecurityAlertForm", redirect=True, auth="sudo"),
     Route("get", "/admin/confirm", "admin", "Подтверждение паролем (step-up)",
           "Страница повторного ввода пароля для опасных операций.", page=True, auth="admin"),
     Route("post", "/admin/confirm", "admin", "Подтвердить паролем",

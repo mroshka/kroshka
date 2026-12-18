@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -18,12 +19,15 @@ from .. import admin_shield, passkeys
 from ..auth import (
     audit,
     authenticate,
+    clear_security_alert_config,
     clear_sensitive_failures,
     enforce_sensitive_rate_limit,
     flash,
     grant_sudo,
+    load_security_alert_config,
     note_sensitive_failure,
     revoke_all_user_sessions,
+    save_security_alert_config,
     verify_audit_chain,
 )
 from ..config import settings
@@ -62,6 +66,7 @@ from ..schemas import (
     AdminOrderStatusForm,
     AdminProductForm,
     AdminUserForm,
+    SecurityAlertForm,
     error_message,
 )
 from ..templating import render
@@ -88,6 +93,7 @@ ReservationsManageSudo = Annotated[
 UsersManage = Annotated[User, Depends(require_permission(PERM_USERS_MANAGE))]
 UsersManageSudo = Annotated[User, Depends(require_permission(PERM_USERS_MANAGE, sudo=True))]
 AuditView = Annotated[User, Depends(require_permission(PERM_AUDIT_VIEW))]
+AuditSudo = Annotated[User, Depends(require_permission(PERM_AUDIT_VIEW, sudo=True))]
 
 PAGE_SIZE = 25
 
@@ -573,6 +579,65 @@ def audit_log(request: Request, db: DbDep, admin: AuditView, p: str | None = Non
         chain_checked=chain_checked,
         chain_bad_id=chain_bad_id,
     )
+
+
+@router.get("/security")
+def security_alerts_page(request: Request, db: DbDep, admin: AuditView):
+    url, secret, source = load_security_alert_config(db)
+    return render(
+        request,
+        "admin/security.html",
+        page="admin",
+        admin=admin,
+        webhook_url=url if source == "db" else "",
+        webhook_configured=bool(url),
+        secret_configured=bool(secret),
+        source=source,
+    )
+
+
+@router.post("/security")
+async def security_alerts_update(
+    request: Request, db: DbDep, admin: AuditSudo, _csrf: CsrfDep
+):
+    form = await request.form()
+    try:
+        data = SecurityAlertForm(
+            action=form.get("action") if isinstance(form.get("action"), str) else "",
+            url=form.get("url") if isinstance(form.get("url"), str) else "",
+            secret=form.get("secret") if isinstance(form.get("secret"), str) else "",
+        )
+    except ValidationError as exc:
+        flash(request, error_message(exc))
+        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+
+    if data.action == "clear":
+        clear_security_alert_config(db)
+        audit(db, request, "admin.security.alert_settings", actor=admin, target="security", detail="cleared")
+        flash(request, "Настройка из панели удалена; действует значение из окружения, если оно задано")
+        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+
+    url = data.url.strip()
+    parts = urlsplit(url)
+    if (
+        len(url) > 500
+        or parts.scheme != "https"
+        or not parts.netloc
+        or parts.username is not None
+        or parts.password is not None
+    ):
+        flash(request, "Нужен HTTPS URL без логина и пароля в адресе")
+        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+
+    existing_url, existing_secret, source = load_security_alert_config(db)
+    secret = data.secret.strip()
+    # Пустое поле секрета сохраняет прежний секрет для того же URL.
+    if not secret and source in ("db", "env") and existing_url == url:
+        secret = existing_secret
+    save_security_alert_config(db, url, secret, admin.id)
+    audit(db, request, "admin.security.alert_settings", actor=admin, target="security", detail="configured")
+    flash(request, "Внешние оповещения сохранены. URL и секрет зашифрованы в базе")
+    return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
 
 
 @router.get("/confirm")

@@ -607,6 +607,21 @@ class BlockedIP(Base):
     until: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class AppSetting(Base):
+    """Зашифрованные настройки приложения, изменяемые суперадмином из панели.
+
+    Нужны, чтобы включать внешние оповещения без доступа к панели хостинга.
+    Значение шифруется AES-256-GCM, AAD — ключ настройки.
+    """
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+    updated_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
 # Статусы брони столика. Граф переходов намеренно короткий: бронь либо
 # подтверждают, либо отменяют. «done» ставится, когда гость пришёл.
 RESERVATION_STATUSES = ("new", "confirmed", "cancelled", "done")

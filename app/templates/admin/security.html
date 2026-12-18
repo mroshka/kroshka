@@ -1,0 +1,64 @@
+{% extends "admin/base_admin.html" %}
+{% block admin_content %}
+<h1>Внешние оповещения</h1>
+<p class="muted">
+  Критичные события аудита — смена ролей, отказы прав, вход администратора,
+  отказы периметра, сброс 2FA и блокировки — отправляются на внешний HTTPS
+  webhook. Без настроенного адреса оповещения наружу не уходят.
+</p>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Состояние</h2>
+    {% if webhook_configured %}
+      <span class="badge st-ready">настроено</span>
+    {% else %}
+      <span class="badge st-new">не настроено</span>
+    {% endif %}
+  </div>
+  <p class="muted small">
+    Источник:
+    {% if source == 'db' %}зашифрованная настройка в базе
+    {% elif source == 'env' %}переменные окружения хостинга
+    {% else %}нет{% endif %}.
+    Секрет подписи: {{ 'задан' if secret_configured else 'не задан' }}.
+    URL из переменных окружения здесь не показывается, потому что может содержать токен.
+  </p>
+</section>
+
+<section class="panel">
+  <h2>Настроить webhook</h2>
+  <form method="post" action="{{ admin_base }}/security" class="order-box">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="action" value="save">
+    <label class="grow">HTTPS URL приёмника
+      <input type="url" name="url" required maxlength="500" value="{{ webhook_url }}"
+             placeholder="https://ntfy.sh/длинное-случайное-имя-темы" autocomplete="off">
+    </label>
+    <label>Секрет подписи (необязательно)
+      <input type="password" name="secret" maxlength="256" value=""
+             placeholder="{{ 'оставить прежний' if secret_configured else 'для проверки X-Kroshka-Signature' }}"
+             autocomplete="new-password">
+    </label>
+    <button type="submit" class="primary">Сохранить</button>
+  </form>
+  <p class="muted small">
+    Для ntfy.sh используйте длинное случайное имя темы: оно работает как пароль.
+    Для приёмника, проверяющего подпись, задайте секрет и сверяйте заголовок
+    <code>X-Kroshka-Signature: sha256=HMAC-SHA256(secret, body)</code>.
+    Пустое поле секрета при том же URL сохраняет прежний секрет.
+  </p>
+</section>
+
+<section class="panel">
+  <h2>Удалить настройку из панели</h2>
+  <form method="post" action="{{ admin_base }}/security">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="action" value="clear">
+    <button type="submit" class="danger">Удалить настройку из базы</button>
+    <p class="muted small">После удаления снова действует значение из переменных окружения, если оно задано.</p>
+  </form>
+</section>
+
+<p class="muted small">Изменение требует повторного ввода пароля (step-up) и записывается в аудит.</p>
+{% endblock %}

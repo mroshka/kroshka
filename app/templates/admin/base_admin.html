@@ -9,6 +9,7 @@
     {% if 'reservations.view' in permissions %}<a href="{{ admin_base }}/reservations">Брони</a>{% endif %}
     {% if 'users.manage' in permissions %}<a href="{{ admin_base }}/users">Пользователи</a>{% endif %}
     {% if 'audit.view' in permissions %}<a href="{{ admin_base }}/audit">Журнал</a>{% endif %}
+    {% if 'audit.view' in permissions %}<a href="{{ admin_base }}/security">Безопасность</a>{% endif %}
     <p class="muted small">Вы вошли как<br><strong>{{ admin.email_plain }}</strong><br>{{ staff_role_label }}</p>
   </aside>
   <section class="admin-body">

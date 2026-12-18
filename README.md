@@ -478,7 +478,7 @@ IP посетителя настоящий, поэтому работают `ADM
 «н/д» и не считается нулём.
 
 Доступ сотрудников, минимальные права, сброс 2FA, VPN/Cloudflare, аудит и
-сессии — [`docs/ДОСТУП-И-РОЛИ.md`](docs/ДОСТУП-И-РОЛИ.md).
+сессии — [`docs/РОЛИ-И-ДОСТУП.md`](docs/РОЛИ-И-ДОСТУП.md).
 
 ---
 
@@ -682,7 +682,7 @@ curl -s "http://127.0.0.1:8000/api/v1/products?limit=1"
 ## Тесты
 
 ```bash
-.venv/bin/python -m pytest -q      # 241 тест, ~15 секунд
+.venv/bin/python -m pytest -q      # 244 теста, ~15 секунд
 ```
 
 Покрыто: CSRF (три сценария), RBAC, IDOR, mass assignment, подмена цены,
@@ -748,7 +748,7 @@ bakery/
 │   ├── revoke_sessions.py   массовый отзыв сессий и устройств
 │   ├── pii_report.py    проверка, что PII в базе не лежат открыто
 │   └── dump_openapi.py  генерация openapi.json / openapi.yaml
-├── tests/               16 файлов, 241 тест (см. раздел «Тесты»)
+├── tests/               16 файлов, 244 теста (см. раздел «Тесты»)
 ├── deploy/              nginx.conf, Dockerfile, docker-compose, systemd unit
 ├── openapi.yaml         описание API
 ├── docs/ЗАЩИТА.md       разбор по модулям + сценарии атак

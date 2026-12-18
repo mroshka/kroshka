@@ -15,8 +15,10 @@ from sqlalchemy import event, func, select, text, update
 from sqlalchemy.orm import Session
 
 from .config import settings
+from .crypto import decrypt_pii
 from .models import (
     ROLE_ADMIN,
+    AppSetting,
     AuditLog,
     BackupCode,
     LoginAttempt,
@@ -149,9 +151,79 @@ def alert_signature(body: bytes, secret: str) -> str:
     return "sha256=" + hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
 
+ALERT_SETTING_KEY = "security_alert_webhook"
+
+
+def load_security_alert_config(db: Session) -> tuple[str, str, str]:
+    """Возвращает (url, secret, source): source = db | env | none.
+
+    Настройка из панели (БД, зашифрована) имеет приоритет над env. Это позволяет
+    включить webhook без доступа к панели хостинга.
+    """
+    row = db.get(AppSetting, ALERT_SETTING_KEY)
+    if row is not None:
+        try:
+            plain = decrypt_pii(row.value, row.key, field="value")
+            data = json.loads(plain) if plain else {}
+            if isinstance(data, dict) and isinstance(data.get("url"), str):
+                return data["url"], str(data.get("secret") or ""), "db"
+        except Exception:  # noqa: BLE001 - повреждённая настройка не должна ронять сайт
+            log.warning("security alert setting is unreadable")
+        return "", "", "db"
+    if settings.security_alert_webhook:
+        return (
+            settings.security_alert_webhook,
+            settings.security_alert_webhook_secret,
+            "env",
+        )
+    return "", "", "none"
+
+
+def save_security_alert_config(
+    db: Session, url: str, secret: str, user_id: int | None
+) -> None:
+    plain = json.dumps({"url": url, "secret": secret}, ensure_ascii=False, separators=(",", ":"))
+    encrypted = encrypt_field(plain, ALERT_SETTING_KEY, field="value")
+    row = db.get(AppSetting, ALERT_SETTING_KEY)
+    if row is None:
+        db.add(
+            AppSetting(
+                key=ALERT_SETTING_KEY,
+                value=encrypted,
+                updated_at=utcnow(),
+                updated_by_user_id=user_id,
+            )
+        )
+    else:
+        row.value = encrypted
+        row.updated_at = utcnow()
+        row.updated_by_user_id = user_id
+    db.flush()
+
+
+def clear_security_alert_config(db: Session) -> None:
+    row = db.get(AppSetting, ALERT_SETTING_KEY)
+    if row is not None:
+        db.delete(row)
+        db.flush()
+
+
+def _resolved_alert_config() -> tuple[str, str]:
+    """Читает настройку из БД отдельной сессией (вызывается из фонового потока)."""
+    try:
+        from .db import SessionLocal
+
+        with SessionLocal() as db:
+            url, secret, _source = load_security_alert_config(db)
+            return url, secret
+    except Exception as exc:  # noqa: BLE001
+        log.warning("security alert config lookup failed: %s", type(exc).__name__)
+        return settings.security_alert_webhook, settings.security_alert_webhook_secret
+
+
 def _deliver_security_alert(payload: dict) -> None:
     """Best-effort POST во внешний сервис. Ошибка доставки не ломает запрос."""
-    url = settings.security_alert_webhook
+    url, secret = _resolved_alert_config()
     if not url:
         return
     try:
@@ -160,7 +232,6 @@ def _deliver_security_alert(payload: dict) -> None:
             "Content-Type": "application/json",
             "User-Agent": "kroshka-audit-alert/1.0",
         }
-        secret = settings.security_alert_webhook_secret
         if secret:
             headers["X-Kroshka-Signature"] = alert_signature(body, secret)
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
@@ -170,10 +241,22 @@ def _deliver_security_alert(payload: dict) -> None:
         log.warning("security alert delivery failed: %s", type(exc).__name__)
 
 
+def _alert_target_configured() -> bool:
+    if settings.security_alert_webhook:
+        return True
+    try:
+        from .db import SessionLocal
+
+        with SessionLocal() as db:
+            return db.get(AppSetting, ALERT_SETTING_KEY) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @event.listens_for(Session, "after_commit")
 def _flush_security_alerts(session: Session) -> None:
     alerts = session.info.pop("security_alerts", None)
-    if not alerts or not settings.security_alert_webhook:
+    if not alerts or not _alert_target_configured():
         return
     for payload in alerts:
         try:

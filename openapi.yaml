@@ -1240,6 +1240,43 @@ paths:
         чтобы событие не потерялось при откате транзакции.
       security:
       - cookieAuth: []
+  /admin/security:
+    get:
+      tags:
+      - admin
+      summary: Настройка внешних оповещений
+      operationId: get_admin_security
+      responses:
+        '200': *id001
+        '303':
+          $ref: '#/components/responses/Redirect'
+      description: 'Страница суперадминистратора: статус webhook, источник настройки (БД/env) и форма.
+        URL и секрет хранятся в БД зашифрованными; секрет подписи обратно не показывается.'
+      security:
+      - cookieAuth: []
+    post:
+      tags:
+      - admin
+      summary: Сохранить или удалить webhook
+      operationId: post_admin_security
+      responses:
+        '303':
+          $ref: '#/components/responses/Redirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      description: Требует step-up и право audit.view. URL обязателен только для action=save и должен
+        быть https:// без логина/пароля в адресе. Событие admin.security.alert_settings пишется в аудит
+        без самого URL и секрета. **Требует step-up:** окно подтверждения паролем, 10 минут.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SecurityAlertForm'
+      security:
+      - cookieAuth: []
   /admin/confirm:
     get:
       tags:
@@ -1507,6 +1544,33 @@ components:
       required:
       - csrf_token
       - role
+      type: object
+    SecurityAlertForm:
+      additionalProperties: false
+      properties:
+        action:
+          maxLength: 8
+          minLength: 4
+          type: string
+          description: save — сохранить URL/секрет; clear — удалить настройку из базы
+        url:
+          default: ''
+          maxLength: 500
+          type: string
+          description: HTTPS URL внешнего webhook; для ntfy.sh — длинное случайное имя темы
+        secret:
+          default: ''
+          maxLength: 256
+          type: string
+          description: необязательный секрет HMAC-подписи X-Kroshka-Signature; пусто — оставить прежний
+            для того же URL
+        csrf_token:
+          type: string
+          description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
+            отклоняется с 403.
+      required:
+      - csrf_token
+      - action
       type: object
     OrderForm:
       type: object
