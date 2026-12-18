@@ -30,7 +30,7 @@
       <div class="grid">
         {% for p in items %}
           {% set img = product_image(p.slug) %}
-          <article class="card">
+          <article class="card" data-price="{{ p.price_cents }}">
             <a class="card-media" href="/product/{{ p.slug }}" tabindex="-1" aria-hidden="true">
               {% if img %}
                 <img src="{{ img }}" alt="{{ p.name }}" loading="lazy" decoding="async" width="640" height="640">
@@ -50,8 +50,12 @@
               <div class="card-foot">
                 <label class="qty">
                   <span>Кол-во</span>
-                  <input type="number" name="qty_{{ p.id }}" min="0" max="99" step="1" value="0"
-                         {% if p.stock <= 0 %}disabled{% endif %}>
+                  <span class="qty-stepper">
+                    <button type="button" class="qty-btn" data-step="-1" aria-label="Уменьшить" {% if p.stock <= 0 %}disabled{% endif %}>−</button>
+                    <input type="number" name="qty_{{ p.id }}" min="0" max="99" step="1" value="0"
+                           data-max="{{ p.stock }}" {% if p.stock <= 0 %}disabled{% endif %}>
+                    <button type="button" class="qty-btn" data-step="1" aria-label="Увеличить" {% if p.stock <= 0 %}disabled{% endif %}>+</button>
+                  </span>
                 </label>
                 <span class="stock {% if p.stock <= 0 %}out{% endif %}">
                   {% if p.stock > 0 %}в наличии: {{ p.stock }}{% else %}нет в наличии{% endif %}
@@ -75,6 +79,13 @@
       <button type="submit" class="primary" {% if not user %}disabled title="Требуется вход"{% endif %}>
         Оформить заявку
       </button>
+    </div>
+    <p class="cart-error" data-cart-error role="alert" hidden></p>
+    <div class="cart-bar" data-cart-bar hidden>
+      <button type="button" class="cart-jump" data-cart-jump title="К комментарию и кнопке">
+        <span class="cart-label">В корзине:</span> <span data-cart-text>0 позиций · 0 Br</span>
+      </button>
+      <button type="submit" class="primary" {% if not user %}disabled title="Требуется вход"{% endif %}>Оформить</button>
     </div>
   {% endif %}
 </form>
