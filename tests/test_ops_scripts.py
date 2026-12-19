@@ -265,3 +265,22 @@ def test_demo_reservations_use_long_ids() -> None:
         with sqlite3.connect(os.path.join(directory, "demo.db")) as conn:
             ids = [row[0] for row in conn.execute("SELECT public_id FROM reservations")]
     assert ids and all(re.fullmatch(r"ST-[0-9A-F]{16}", value) for value in ids)
+
+
+def test_demo_setup_legacy_public_demo_flag_does_not_break_old_start_command() -> None:
+    """Старый startCommand на Render: `demo_setup --public-demo && uvicorn ...`.
+
+    Пока Blueprint не синхронизирован, платформа зовёт скрипт с этим флагом.
+    В проде он должен молча пропустить сид и выйти с кодом 0, иначе `&& uvicorn`
+    не выполнится и деплой снова упадёт.
+    """
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        result = _run_demo_setup(directory, app_env="prod", extra=["--public-demo"])
+        assert result.returncode == 0, result.stderr
+        assert "устарел" in result.stderr
+        assert "недопустим" not in result.stderr
+        assert not os.path.exists(os.path.join(directory, "demo.db"))
+        assert "пароль" not in result.stdout.lower()

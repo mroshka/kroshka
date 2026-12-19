@@ -24,6 +24,36 @@
     Секрет подписи: {{ 'задан' if secret_configured else 'не задан' }}.
     URL из переменных окружения здесь не показывается, потому что может содержать токен.
   </p>
+  <div class="alert-status">
+    <h3>Последняя доставка</h3>
+    {% if delivery %}
+      <p class="muted small">
+        {{ delivery.at|replace('T', ' ')|replace('Z', ' UTC') }}
+        {% if delivery.ok %}
+          <span class="badge st-ready">доставлено</span>
+          {% if delivery.status %}HTTP {{ delivery.status }}{% endif %}
+        {% else %}
+          <span class="badge st-cancelled">не доставлено</span>
+          {% if delivery.status %}HTTP {{ delivery.status }}{% elif delivery.error %}ошибка: {{ delivery.error }}{% endif %}
+        {% endif %}
+        {% if delivery.event %}· событие <code>{{ delivery.event }}</code>{% endif %}
+        {% if delivery.kind == 'test' %}· тестовая отправка{% endif %}
+      </p>
+    {% else %}
+      <p class="muted small">Попыток доставки ещё не было.</p>
+    {% endif %}
+    {% if webhook_configured %}
+      <form method="post" action="{{ admin_base }}/security" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="test">
+        <button type="submit">Отправить тестовое оповещение</button>
+      </form>
+    {% endif %}
+    <p class="muted small">
+      Кнопка отправляет одно пробное сообщение <code>alert.test</code> на настроенный адрес
+      и показывает ответ приёмника. Тема ntfy должна быть подписана в приложении.
+    </p>
+  </div>
 </section>
 
 <section class="panel">

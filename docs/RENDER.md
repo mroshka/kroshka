@@ -173,5 +173,6 @@ shell, и заново получить секрет можно только п�
 | `must decode to exactly 32 bytes` | ключ не base64/hex на 32 байта |
 | `TRUSTED_HOSTS is required` | переменная не задана |
 | `No module named 'psycopg2'` | в `DATABASE_URL` нет `+psycopg` |
+| `unrecognized arguments: --public-demo` | сервис всё ещё запускает старый `startCommand` из Blueprint: откройте Blueprint → **Sync** (в новом `render.yaml` только `uvicorn`). Новый `demo_setup` флаг принимает и в проде выходит с кодом 0, ничего не сея |
 | `no such table: users` | база пустая и `init_db` не отработал — смотрите лог выше |
 | `Invalid host header` на всех страницах | `TRUSTED_HOSTS` не совпадает с адресом |

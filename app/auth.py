@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import threading
+import urllib.error
 import urllib.request
 import uuid
 from datetime import timedelta
@@ -159,6 +160,10 @@ def alert_signature(body: bytes, secret: str) -> str:
 
 
 ALERT_SETTING_KEY = "security_alert_webhook"
+# Итог последней попытки доставки (время, ok, HTTP-код/ошибка). Лежит рядом с
+# настройкой, зашифрован тем же ключом: в панели видно, доходят ли оповещения,
+# и не приходится гадать, работает ли webhook.
+ALERT_STATUS_KEY = "security_alert_webhook_status"
 
 
 def load_security_alert_config(db: Session) -> tuple[str, str, str]:
@@ -212,7 +217,78 @@ def clear_security_alert_config(db: Session) -> None:
     row = db.get(AppSetting, ALERT_SETTING_KEY)
     if row is not None:
         db.delete(row)
-        db.flush()
+    # Статус от старого адреса больше не актуален: не показываем его в панели.
+    status_row = db.get(AppSetting, ALERT_STATUS_KEY)
+    if status_row is not None:
+        db.delete(status_row)
+    db.flush()
+
+
+def _status_timestamp() -> str:
+    return utcnow().isoformat(timespec="seconds") + "Z"
+
+
+def load_alert_delivery_status(db: Session) -> dict | None:
+    """Последняя попытка доставки оповещения или None, если её ещё не было."""
+    row = db.get(AppSetting, ALERT_STATUS_KEY)
+    if row is None:
+        return None
+    try:
+        plain = decrypt_pii(row.value, row.key, field="value")
+        data = json.loads(plain) if plain else None
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 - битый статус не должен ронять панель
+        log.warning("security alert status is unreadable")
+        return None
+
+
+def _store_alert_status(db: Session, record: dict) -> None:
+    plain = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+    encrypted = encrypt_field(plain, ALERT_STATUS_KEY, field="value")
+    row = db.get(AppSetting, ALERT_STATUS_KEY)
+    if row is None:
+        db.add(AppSetting(key=ALERT_STATUS_KEY, value=encrypted, updated_at=utcnow()))
+    else:
+        row.value = encrypted
+        row.updated_at = utcnow()
+    db.flush()
+
+
+def _write_alert_status(record: dict) -> None:
+    """Сохраняет статус отдельной сессией (фоновый поток после commit)."""
+    try:
+        from .db import SessionLocal
+
+        with SessionLocal() as db:
+            _store_alert_status(db, record)
+            db.commit()
+    except Exception as exc:  # noqa: BLE001 - статус не должен влиять на сайт
+        log.warning("security alert status write failed: %s", type(exc).__name__)
+
+
+def _post_alert(url: str, secret: str, payload: dict) -> tuple[bool, int | None, str | None]:
+    """POST во внешний приёмник. Возвращает (ok, http_status, короткая ошибка).
+
+    В ошибку попадает только код ответа или класс исключения: URL приёмника
+    часто содержит токен и в интерфейс/лог попадать не должен.
+    """
+    try:
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "kroshka-audit-alert/1.0",
+        }
+        if secret:
+            headers["X-Kroshka-Signature"] = alert_signature(body, secret)
+        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(request, timeout=3) as response:  # noqa: S310 - URL из доверенной настройки
+            response.read(256)
+            code = getattr(response, "status", None) or response.getcode()
+        return True, int(code) if code else None, None
+    except urllib.error.HTTPError as exc:
+        return False, int(exc.code), f"HTTP {exc.code}"
+    except Exception as exc:  # noqa: BLE001 - внешний сервис не должен влиять на сайт
+        return False, None, type(exc).__name__
 
 
 def _resolved_alert_config() -> tuple[str, str]:
@@ -233,19 +309,54 @@ def _deliver_security_alert(payload: dict) -> None:
     url, secret = _resolved_alert_config()
     if not url:
         return
-    try:
-        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        headers = {
-            "Content-Type": "application/json",
-            "User-Agent": "kroshka-audit-alert/1.0",
+    ok, status, error = _post_alert(url, secret, payload)
+    _write_alert_status(
+        {
+            "at": _status_timestamp(),
+            "ok": ok,
+            "status": status,
+            "error": error,
+            "event": str(payload.get("event") or ""),
+            "kind": "alert",
         }
-        if secret:
-            headers["X-Kroshka-Signature"] = alert_signature(body, secret)
-        request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(request, timeout=3) as response:  # noqa: S310 - URL из доверенного env
-            response.read(256)
-    except Exception as exc:  # noqa: BLE001 - внешний сервис не должен влиять на сайт
-        log.warning("security alert delivery failed: %s", type(exc).__name__)
+    )
+    if not ok:
+        log.warning("security alert delivery failed: %s", error or "unknown")
+
+
+def send_test_security_alert(db: Session) -> tuple[bool, int | None, str | None]:
+    """Синхронно шлёт тестовое оповещение и запоминает итог для панели.
+
+    Нужно, чтобы администратор мог проверить доставку кнопкой и сразу увидеть
+    ответ приёмника, не дожидаясь реального критичного события.
+    """
+    url, secret, _source = load_security_alert_config(db)
+    if not url:
+        return False, None, "not_configured"
+    payload = {
+        "source": "kroshka",
+        "event": "alert.test",
+        "outcome": "ok",
+        "actor_user_id": None,
+        "target": "security",
+        "detail": "test",
+        "ts": _status_timestamp(),
+        "request_id": uuid.uuid4().hex,
+        "entry_hash": "",
+    }
+    ok, status, error = _post_alert(url, secret, payload)
+    _store_alert_status(
+        db,
+        {
+            "at": _status_timestamp(),
+            "ok": ok,
+            "status": status,
+            "error": error,
+            "event": "alert.test",
+            "kind": "test",
+        },
+    )
+    return ok, status, error
 
 
 def _alert_target_configured() -> bool:

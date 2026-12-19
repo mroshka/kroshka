@@ -25,9 +25,11 @@ from ..auth import (
     flash,
     grant_sudo,
     load_security_alert_config,
+    load_alert_delivery_status,
     note_sensitive_failure,
     revoke_all_user_sessions,
     save_security_alert_config,
+    send_test_security_alert,
     verify_audit_chain,
 )
 from ..config import settings
@@ -593,6 +595,7 @@ def security_alerts_page(request: Request, db: DbDep, admin: AuditView):
         webhook_configured=bool(url),
         secret_configured=bool(secret),
         source=source,
+        delivery=load_alert_delivery_status(db),
     )
 
 
@@ -609,6 +612,28 @@ async def security_alerts_update(
         )
     except ValidationError as exc:
         flash(request, error_message(exc))
+        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+
+    if data.action == "test":
+        ok, status, error = send_test_security_alert(db)
+        audit(
+            db,
+            request,
+            "admin.security.alert_test",
+            actor=admin,
+            target="security",
+            detail="ok" if ok else f"fail:{status or error or 'unknown'}",
+        )
+        if ok:
+            flash(request, f"Тестовое оповещение доставлено приёмнику (HTTP {status or 'ok'})")
+        elif error == "not_configured":
+            flash(request, "Webhook не настроен — тестовое оповещение отправлять некуда")
+        else:
+            flash(
+                request,
+                "Тестовое оповещение не доставлено: "
+                + (f"приёмник ответил HTTP {status}" if status else f"ошибка {error or 'сети'}"),
+            )
         return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
 
     if data.action == "clear":

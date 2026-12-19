@@ -161,7 +161,7 @@ class SecurityAlertForm(StrictForm):
     @field_validator("action")
     @classmethod
     def _action(cls, v: str) -> str:
-        if v not in ("save", "clear"):
+        if v not in ("save", "clear", "test"):
             raise ValueError("Недопустимое действие")
         return v
 

@@ -199,3 +199,82 @@ def test_audit_ui_states_the_integrity_limit(client):
     html = client.get("/admin/audit").text
     assert "целостность сохранившихся записей проверена" in html
     assert "Удаление хвоста" in html
+
+
+def test_webhook_test_button_records_delivery_status(client, monkeypatch):
+    """Кнопка «Отправить тестовое» показывает ответ приёмника и пишет статус."""
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    sudo(client, ADMIN_PASSWORD)
+
+    calls: list[tuple[str, str, dict]] = []
+
+    def fake_post(url: str, secret: str, payload: dict):
+        calls.append((url, secret, payload))
+        return True, 200, None
+
+    monkeypatch.setattr(auth, "_post_alert", fake_post)
+
+    token = csrf(client, "/admin/security")
+    r = client.post(
+        "/admin/security",
+        data={
+            "action": "save",
+            "url": "https://ntfy.sh/kroshka-test-topic-not-real",
+            "secret": "hook-secret-value",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+    token = csrf(client, "/admin/security")
+    r = client.post(
+        "/admin/security",
+        data={"action": "test", "url": "", "secret": "", "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert r.status_code == 200
+    assert "Тестовое оповещение доставлено" in r.text
+    assert "Последняя доставка" in r.text
+    assert "HTTP 200" in r.text and "alert.test" in r.text
+    assert any(c[2]["event"] == "alert.test" for c in calls)
+
+    with SessionLocal() as db:
+        row = db.get(AppSetting, auth.ALERT_STATUS_KEY)
+        assert row is not None and row.value.startswith("p1.")
+        assert "ntfy.sh" not in row.value
+        status = auth.load_alert_delivery_status(db)
+        assert status is not None
+        assert status["ok"] is True and status["status"] == 200 and status["kind"] == "test"
+
+
+def test_webhook_test_button_reports_failure(client, monkeypatch):
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    sudo(client, ADMIN_PASSWORD)
+
+    monkeypatch.setattr(auth, "_post_alert", lambda url, secret, payload: (False, 502, "HTTP 502"))
+    token = csrf(client, "/admin/security")
+    client.post(
+        "/admin/security",
+        data={
+            "action": "save",
+            "url": "https://ntfy.sh/kroshka-test-topic-not-real",
+            "secret": "",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+
+    token = csrf(client, "/admin/security")
+    r = client.post(
+        "/admin/security",
+        data={"action": "test", "url": "", "secret": "", "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert r.status_code == 200
+    assert "не доставлено" in r.text
+    with SessionLocal() as db:
+        status = auth.load_alert_delivery_status(db)
+        assert status is not None and status["ok"] is False and status["status"] == 502

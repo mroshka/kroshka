@@ -268,7 +268,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="учебный стенд: случайная разовая учётка на отдельной базе",
     )
+    # Устаревший флаг из старого startCommand на Render. Принимаем его, чтобы
+    # `demo_setup --public-demo && uvicorn ...` не падал с ошибкой argparse,
+    # пока Blueprint на хостинге не синхронизирован с новым render.yaml.
+    parser.add_argument("--public-demo", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+
+    if args.public_demo:
+        print(
+            "Флаг --public-demo устарел: демо-данные на публичном сервере не создаются. "
+            "Синхронизируйте Blueprint в Render — в render.yaml уже просто uvicorn.",
+            file=sys.stderr,
+        )
+        if settings.is_prod:
+            # Ничего не сеем, но и не мешаем следующей команде `&& uvicorn` стартовать.
+            return 0
 
     # Никаких демо-учёток на публичном сервере. Флага-исключения больше нет:
     # --public-demo давал оба фактора в логе старта.
