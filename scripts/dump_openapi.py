@@ -70,9 +70,7 @@ FIELD_HINTS: dict[tuple[str, str], str] = {
     ("AdminProductForm", "stock"): "остаток на складе, 0…9999",
     ("AdminProductForm", "is_active"): "показывать на витрине",
     ("AdminOrderStatusForm", "status"): "новый статус; допустимые переходы — см. описание операции",
-    ("AdminUserForm", "role"): "user — покупатель; admin — сотрудник",
-    ("AdminUserForm", "staff_role"): "должность сотрудника: superadmin, content_editor, order_manager, support, finance; обязательна для role=admin",
-    ("AdminUserForm", "is_active"): "false — заблокировать вход",
+    ("AdminUserForm", "is_active"): "false — заблокировать вход покупателю; true — разблокировать",
     ("SecurityAlertForm", "action"): "save — сохранить URL/секрет; clear — удалить настройку из базы",
     ("SecurityAlertForm", "url"): "HTTPS URL внешнего webhook; для ntfy.sh — длинное случайное имя темы",
     ("SecurityAlertForm", "secret"): "необязательный секрет HMAC-подписи X-Kroshka-Signature; пусто — оставить прежний для того же URL",
@@ -469,9 +467,11 @@ ROUTES: list[Route] = [
           params=[{"name": "res_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
           extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
     Route("get", "/admin/users", "admin", "Список пользователей", "", page=True, auth="admin"),
-    Route("post", "/admin/users/{user_id}", "admin", "Изменить роль или заблокировать",
-          "Требует step-up. Снять роль с самого себя нельзя — иначе можно остаться без "
-          "администратора. При блокировке все сессии пользователя отзываются.",
+    Route("post", "/admin/users/{user_id}", "admin", "Заблокировать или разблокировать покупателя",
+          "Требует step-up. Администратор в системе ровно один (владелец): назначить второго "
+          "или изменить его аккаунт через веб нельзя — попытка повышения прав получает отказ "
+          "и запись admin.user.escalation_denied в аудите. При блокировке все сессии "
+          "покупателя отзываются.",
           body="AdminUserForm", redirect=True, auth="sudo",
           params=[{"name": "user_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
           extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
@@ -531,11 +531,12 @@ DESCRIPTION = """\
 база не даёт войти. Сессия может быть неподтверждённой (`verified=false`):
 такая сессия не даёт доступа ни к чему, пока не введён второй фактор.
 
-**Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — сотрудник;
-его должность (`staff_role`: superadmin, content_editor, order_manager, support,
-finance) проверяется на сервере при каждом запросе. Должность выдаётся только
-суперадминистратором после включения второму сотруднику TOTP или passkey.
-Чужая операция получает 404 и запись `admin.permission` в аудите.
+**Роли.** `user` — витрина, свои заявки, свой профиль. `admin` — владелец
+панели, и он в системе ровно один: частичный уникальный индекс в БД не даёт
+создать второго администратора, а веб-интерфейс не умеет назначать роли или
+должности (попытка получает отказ и запись `admin.user.escalation_denied`).
+Права проверяются на сервере при каждом запросе; чужая операция получает
+404 и запись `admin.permission` в аудите.
 
 **Деньги.** Целое число копеек. Цена и сумма заявки считаются исключительно
 на сервере из БД: клиент присылает только `product_id` и количество.

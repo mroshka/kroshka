@@ -413,3 +413,73 @@ def test_spoofed_xff_does_not_reach_the_audit_log(client, monkeypatch):
         row = db.scalars(select(AuditLog).order_by(AuditLog.id.desc())).first()
     assert row is not None
     assert row.ip_plain == "154.47.19.38", "в журнал попал подделанный адрес"
+
+
+# ---------------------------------------------------------------------------
+# 9. Ловушки: активный бан, ИИ-пути, tarpit, canary-ссылки
+# ---------------------------------------------------------------------------
+def test_post_to_decoy_bans_immediately(client):
+    """POST в чужой путь — уже не любопытство, а бот: бан без пяти страйков."""
+    r = client.post("/wp-login.php", data={"log": "admin", "pwd": "123456"})
+    assert r.status_code == 403
+
+    with SessionLocal() as db:
+        blocked = db.scalar(select(BlockedIP))
+        assert blocked is not None
+        assert blocked.reason == "honeypot_trap"
+        row = db.scalar(select(AuditLog).where(AuditLog.event == "admin.honeypot.trap"))
+        assert row is not None
+        assert "/wp-login.php" in row.detail
+
+    # Забаненный бот не получает даже форму входа.
+    assert client.get("/login").status_code == 403
+
+
+def test_ai_discovery_paths_are_decoys():
+    for path in ("/llms.txt", "/llms-full.txt", "/.well-known/mcp.json", "/mcp", "/.env", "/.git/HEAD"):
+        assert admin_shield.is_decoy(path), path
+    # Настоящие маршруты приманками не являются.
+    for path in ("/", "/login", "/booking", "/api/products", "/admin"):
+        assert not admin_shield.is_decoy(path), path
+
+
+def test_honeypot_tarpit_sleeps_before_answer(client, monkeypatch):
+    calls: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        calls.append(delay)
+
+    monkeypatch.setattr(admin_shield.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(settings, "honeypot_delay_ms", 1500)
+
+    assert client.get("/wp-admin").status_code == 404
+    assert calls == [1.5]
+
+
+def test_public_pages_have_hidden_canary_links(client):
+    html = client.get("/").text
+    assert 'class="trap-links"' in html
+    assert 'href="/wp-login.php"' in html
+    assert 'href="/.env"' in html
+    # Ссылок на настоящую панель в публичном HTML по-прежнему нет.
+    assert 'href="/admin' not in html
+    assert ".trap-links" in client.get("/static/style.css").text
+
+
+def test_admin_login_works_only_on_admin_host(client, monkeypatch):
+    make_admin()
+    monkeypatch.setattr(settings, "admin_host", "admin.kroshka.test")
+
+    # Основной домен: вход в аккаунт владельца не начинается.
+    monkeypatch.setattr("app.routers.auth.request_host", lambda request: "kroshka.test")
+    r = login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
+    assert r.status_code == 200
+    assert client.get("/admin/").status_code == 404
+    with SessionLocal() as db:
+        row = db.scalar(select(AuditLog).where(AuditLog.event == "login.admin_wrong_host"))
+        assert row is not None and row.outcome == "deny"
+
+    # Свой хост: всё как обычно.
+    monkeypatch.setattr("app.routers.auth.request_host", lambda request: "admin.kroshka.test")
+    r = login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
+    assert r.status_code == 303

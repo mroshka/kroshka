@@ -1023,3 +1023,15 @@ label.has-error select { border-color: var(--berry); background: #fff5f8; }
 @media (max-width: 460px) {
   .cart-bar { flex-direction: column; align-items: stretch; }
 }
+
+/* Canary-ловушки в подвале: невидимы человеку, но присутствуют в DOM.
+   Наивный краулер/ИИ-агент обходит все ссылки и попадает в honeypot. */
+.trap-links {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

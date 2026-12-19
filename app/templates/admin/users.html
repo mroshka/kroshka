@@ -3,7 +3,7 @@
 <h1>Пользователи <span class="muted small">({{ total }})</span></h1>
 
 <table>
-  <thead><tr><th>ID</th><th>E-mail</th><th>Имя</th><th>Доступ</th><th>2FA</th><th>Активен</th><th>Создан</th><th>Изменить</th></tr></thead>
+  <thead><tr><th>ID</th><th>E-mail</th><th>Имя</th><th>Доступ</th><th>2FA</th><th>Активен</th><th>Создан</th><th>Действие</th></tr></thead>
   <tbody>
   {% for u in users %}
     <tr>
@@ -12,8 +12,8 @@
       <td>{{ u.display_name_plain }}</td>
       <td>
         {% if u.role == 'admin' %}
-          <span class="badge">сотрудник</span><br>
-          <span class="small">{{ staff_role_labels.get(u.staff_role, u.staff_role or '—') }}</span>
+          <span class="badge">владелец</span><br>
+          <span class="small muted">единственный администратор</span>
         {% else %}
           <span class="badge">покупатель</span>
         {% endif %}
@@ -22,26 +22,20 @@
       <td>{{ 'да' if u.is_active else 'нет' }}</td>
       <td class="small">{{ u.created_at.strftime('%d.%m.%Y') }}</td>
       <td>
-        {% if u.id == admin.id %}
+        {% if u.id == admin.id or u.role == 'admin' %}
           <span class="muted small">это вы</span>
+        {% elif u.is_active %}
+          <form method="post" action="{{ admin_base }}/users/{{ u.id }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="is_active" value="off">
+            <button type="submit" class="danger small-btn">Заблокировать</button>
+          </form>
         {% else %}
-        <form method="post" action="{{ admin_base }}/users/{{ u.id }}" class="inline-form">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <select name="role" aria-label="Тип доступа">
-            <option value="user" {% if u.role == 'user' %}selected{% endif %}>покупатель</option>
-            <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>сотрудник</option>
-          </select>
-          <select name="staff_role" aria-label="Должность сотрудника">
-            <option value="">— должность —</option>
-            {% for code in staff_roles %}
-              <option value="{{ code }}" {% if u.staff_role == code %}selected{% endif %}>{{ staff_role_labels[code] }}</option>
-            {% endfor %}
-          </select>
-          <label class="check small">
-            <input type="checkbox" name="is_active" {% if u.is_active %}checked{% endif %}> активен
-          </label>
-          <button type="submit" class="link">Сохранить</button>
-        </form>
+          <form method="post" action="{{ admin_base }}/users/{{ u.id }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="is_active" value="on">
+            <button type="submit" class="link">Разблокировать</button>
+          </form>
         {% endif %}
       </td>
     </tr>
@@ -57,9 +51,11 @@
 </nav>
 {% endif %}
 <p class="muted small">
-  Изменение доступа и блокировка требуют повторного ввода пароля. Должность
-  сотрудника можно выдать только после включения TOTP или passkey; после
-  изменения все сессии сотрудника завершаются. Права проверяются на сервере
-  при каждом запросе.
+  Администратор в системе ровно один — владелец. Назначить второго или выдать
+  сотрудника через сайт нельзя: сервер отклоняет такие запросы и пишет попытку
+  в журнал, а частичный уникальный индекс в БД не даёт создать вторую строку
+  с ролью администратора даже в обход приложения. Доступное действие с
+  покупателем — только блокировка/разблокировка; она требует повторного
+  ввода пароля и мгновенно завершает все сессии покупателя.
 </p>
 {% endblock %}

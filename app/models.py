@@ -20,6 +20,7 @@ from sqlalchemy import (
     LargeBinary,
     String,
     Text,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -159,6 +160,16 @@ class User(Base):
             name="ck_users_staff_role",
         ),
         CheckConstraint("length(email) >= 3", name="ck_users_email_len"),
+        # Владелец в системе ровно один. Частичный уникальный индекс держит
+        # это на уровне СУБД: второй строки с role='admin' не появится даже
+        # прямым INSERT в обход приложения. Работает и в SQLite, и в PostgreSQL.
+        Index(
+            "ux_users_single_admin",
+            "role",
+            unique=True,
+            sqlite_where=text("role = 'admin'"),
+            postgresql_where=text("role = 'admin'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -216,9 +227,10 @@ class User(Base):
         normalized = normalize_email(email)
         index = email_index(normalized)
         if role == ROLE_ADMIN:
-            staff_role = staff_role or STAFF_ROLE_SUPERADMIN
-            if staff_role not in STAFF_ROLES:
-                raise ValueError("unknown staff role")
+            # Администратор один и он владелец: должность всегда superadmin.
+            # Остальные значения остались только для совместимости со старыми
+            # строками и проверяются в permissions_for (fail-closed).
+            staff_role = STAFF_ROLE_SUPERADMIN
         else:
             staff_role = None
         return cls(

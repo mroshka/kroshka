@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from .models import ORDER_STATUSES, ROLES, STAFF_ROLES
+from .models import ORDER_STATUSES
 from .security import MIN_PASSWORD_LEN, clean_text, normalize_email, password_problems, valid_email
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -134,23 +134,13 @@ class AdminOrderStatusForm(StrictForm):
 
 
 class AdminUserForm(StrictForm):
-    role: str = Field(min_length=1, max_length=16)
-    staff_role: str = Field(default="", max_length=32)
+    """Что можно сделать с покупателем из панели: только блокировка/разблокировка.
+
+    Роли и должности через веб не назначаются: администратор в системе ровно
+    один — владелец (см. ux_users_single_admin и admin.user_update).
+    """
+
     is_active: bool = False
-
-    @field_validator("role")
-    @classmethod
-    def _role(cls, v: str) -> str:
-        if v not in ROLES:
-            raise ValueError("Недопустимая роль")
-        return v
-
-    @field_validator("staff_role")
-    @classmethod
-    def _staff_role(cls, v: str) -> str:
-        if v and v not in STAFF_ROLES:
-            raise ValueError("Недопустимая должность сотрудника")
-        return v
 
 
 class SecurityAlertForm(StrictForm):

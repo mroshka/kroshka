@@ -32,6 +32,7 @@ from ..auth import (
 from ..config import settings
 from ..deps import ContextDep, DbDep, csrf_protect
 from ..models import ROLE_ADMIN, User, utcnow
+from ..netutil import request_host
 from ..pii import ip_index
 from .. import crypto, guard, passkeys as passkey_engine, twofa
 from ..schemas import LoginForm, RegisterForm, error_message
@@ -244,6 +245,17 @@ async def login(
 
     if not authed.is_active:
         audit(db, request, "login.inactive", outcome="deny", actor=authed)
+        return render(request, "login.html", page="login", error=LOGIN_FAIL_MESSAGE, form=raw, next=next_url)
+
+    # Панель существует только на своём хосте. Если ADMIN_HOST задан, вход
+    # в аккаунт владельца с любого другого адреса не начинается вовсе:
+    # отвечаем тем же текстом, что при неверном пароле, и пишем отказ.
+    if (
+        authed.role == ROLE_ADMIN
+        and settings.admin_host
+        and request_host(request) != settings.admin_host
+    ):
+        audit(db, request, "login.admin_wrong_host", outcome="deny", actor=authed)
         return render(request, "login.html", page="login", error=LOGIN_FAIL_MESSAGE, form=raw, next=next_url)
 
     # Режим «только passkey»: если у админа есть ключ, пароль и TOTP больше

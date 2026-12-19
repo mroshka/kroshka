@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from .. import admin_shield, passkeys
+from .. import admin_shield
 from ..auth import (
     audit,
     authenticate,
@@ -49,8 +49,6 @@ from ..models import (
     RESERVATION_STATUSES,
     RESERVATION_TRANSITIONS,
     ROLE_ADMIN,
-    STAFF_ROLE_LABELS,
-    STAFF_ROLES,
     AuditLog,
     IntrusionStrike,
     Order,
@@ -67,7 +65,6 @@ from ..models import (
 from ..schemas import (
     AdminOrderStatusForm,
     AdminProductForm,
-    AdminUserForm,
     SecurityAlertForm,
     error_message,
 )
@@ -466,8 +463,6 @@ def users_list(request: Request, db: DbDep, admin: UsersManage, p: str | None = 
         page_no=page,
         pages=max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE),
         total=total,
-        staff_roles=STAFF_ROLES,
-        staff_role_labels=STAFF_ROLE_LABELS,
     )
 
 
@@ -476,81 +471,71 @@ async def user_update(
     user_id: int,
     request: Request,
     db: DbDep,
-    admin: UsersManageSudo,  # изменение роли/блокировка — только после step-up
+    admin: UsersManageSudo,  # изменение доступа — только после step-up
     _csrf: CsrfDep,
 ):
+    """Единственное действие с покупателем — блокировка/разблокировка.
+
+    Владелец в системе ровно один (см. частичный уникальный индекс
+    ux_users_single_admin). Назначить второго администратора или выдать
+    должность через веб нельзя: даже если дописать role=admin / staff_role
+    в POST, сервер отвечает отказом и пишет попытку в журнал.
+    """
     target = db.get(User, user_id)
     if target is None:
         raise HTTPException(status_code=404)
 
-    # Нельзя разжаловать/заблокировать себя: это гарантирует, что админ не «сломает» систему.
-    if target.id == admin.id:
-        audit(db, request, "admin.user.update", outcome="deny", actor=admin, target=f"user:{target.id}", detail="self")
-        flash(request, "Нельзя менять собственную роль или блокировать себя")
-        return RedirectResponse(f"{request.app.state.admin_base}/users", status_code=303)
+    base = f"{request.app.state.admin_base}/users"
+
+    # Аккаунт владельца через панель не меняется: ни роль, ни активность.
+    if target.id == admin.id or target.role == ROLE_ADMIN:
+        audit(
+            db,
+            request,
+            "admin.user.update",
+            outcome="deny",
+            actor=admin,
+            target=f"user:{target.id}",
+            detail="owner protected",
+        )
+        flash(request, "Аккаунт владельца изменить нельзя: администратор в системе один")
+        return RedirectResponse(base, status_code=303)
 
     form = await request.form()
-    try:
-        data = AdminUserForm(
-            role=form.get("role") if isinstance(form.get("role"), str) else "",
-            staff_role=form.get("staff_role") if isinstance(form.get("staff_role"), str) else "",
-            is_active=form.get("is_active") == "on",
+    requested_role = form.get("role") if isinstance(form.get("role"), str) else ""
+    requested_staff = form.get("staff_role") if isinstance(form.get("staff_role"), str) else ""
+    if requested_role not in ("", "user") or requested_staff:
+        audit(
+            db,
+            request,
+            "admin.user.escalation_denied",
+            outcome="deny",
+            actor=admin,
+            target=f"user:{target.id}",
+            detail=f"single-admin policy: role={requested_role[:16]!r} staff_role={requested_staff[:32]!r}",
         )
-    except ValidationError as exc:
-        flash(request, error_message(exc))
-        return RedirectResponse(f"{request.app.state.admin_base}/users", status_code=303)
+        flash(request, "В системе может быть только один администратор — владелец")
+        return RedirectResponse(base, status_code=303)
 
-    if data.role == ROLE_ADMIN:
-        if data.staff_role not in STAFF_ROLES:
-            flash(request, "Для сотрудника выберите должность")
-            return RedirectResponse(f"{request.app.state.admin_base}/users", status_code=303)
-        # Обязательный второй фактор: должность нельзя выдать «авансом» до
-        # настройки TOTP или passkey. Проверяем на сервере, а не в шаблоне.
-        has_passkey = (
-            passkeys.AVAILABLE
-            and settings.passkey_enabled
-            and passkeys.count_for_user(db, target.id) > 0
+    old_active = target.is_active
+    new_active = form.get("is_active") == "on"
+    if new_active != old_active:
+        target.is_active = new_active
+        # Блокировка покупателя мгновенно гасит его сессии.
+        if not new_active:
+            revoke_all_user_sessions(db, target.id)
+        audit(
+            db,
+            request,
+            "admin.user.update",
+            actor=admin,
+            target=f"user:{target.id}",
+            detail=f"active {old_active}->{new_active}",
         )
-        if not target.totp_enabled and not has_passkey:
-            audit(
-                db,
-                request,
-                "admin.user.update",
-                outcome="deny",
-                actor=admin,
-                target=f"user:{target.id}",
-                detail="second factor required",
-            )
-            flash(request, "Сначала сотрудник должен включить TOTP или passkey в своём кабинете")
-            return RedirectResponse(f"{request.app.state.admin_base}/users", status_code=303)
-        new_staff_role: str | None = data.staff_role
+        flash(request, "Пользователь обновлён" + ("; его сессии завершены" if not new_active else ""))
     else:
-        new_staff_role = None
-
-    old_role, old_staff, old_active = target.role, target.staff_role, target.is_active
-    target.role = data.role
-    target.staff_role = new_staff_role
-    target.is_active = data.is_active
-
-    # Любое изменение должности/роли/активности мгновенно гасит сессии
-    # сотрудника: новые права применяются только после свежего входа.
-    changed = (old_role, old_staff, old_active) != (target.role, target.staff_role, target.is_active)
-    if changed:
-        revoke_all_user_sessions(db, target.id)
-
-    audit(
-        db,
-        request,
-        "admin.user.update",
-        actor=admin,
-        target=f"user:{target.id}",
-        detail=(
-            f"role {old_role}->{data.role}, staff {old_staff or '-'}->{target.staff_role or '-'}, "
-            f"active {old_active}->{data.is_active}, revoked_sessions={changed}"
-        ),
-    )
-    flash(request, "Пользователь обновлён" + ("; его сессии завершены" if changed else ""))
-    return RedirectResponse(f"{request.app.state.admin_base}/users", status_code=303)
+        flash(request, "Пользователь обновлён")
+    return RedirectResponse(base, status_code=303)
 
 
 # ---------------------------------------------------------------------------

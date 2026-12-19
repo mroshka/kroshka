@@ -55,6 +55,7 @@ _AUDIT_CHAIN_LOCK = threading.Lock()
 _ALERT_EVENTS = frozenset(
     {
         "admin.user.update",
+        "admin.user.escalation_denied",
         "admin.permission",
         "admin.security.alert_settings",
         "admin.sudo_required",

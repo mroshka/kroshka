@@ -26,6 +26,7 @@ from ..auth import attempt_key
 from ..config import settings
 from ..deps import ContextDep, DbDep, csrf_protect, require_user
 from ..models import ROLE_ADMIN, Passkey, User
+from ..netutil import request_host
 from ..security import (
     record_attempt,
     safe_next_url,
@@ -262,6 +263,14 @@ async def login_complete(
         auth.audit_deny(db, request, "login.passkey_failed", outcome="deny", detail=f"ip#{ip[:8]}")
         return _fail(401, "failed")
 
+    # Вход владельца — только на admin-хосте (если он задан). На основном
+    # домене ключ, привязанный к admin-хосту, браузер и так не предложит,
+    # но сервер проверяет это сам, не полагаясь на клиент.
+    is_admin = user.role == ROLE_ADMIN
+    if is_admin and settings.admin_host and request_host(request) != settings.admin_host:
+        auth.audit_deny(db, request, "login.admin_wrong_host", outcome="deny", actor=user)
+        return _fail(403, "failed")
+
     # Успех: новый токен сессии (анти-fixation), счётчики сбрасываем.
     old = getattr(request.state, "session", None)
     if old is not None:
@@ -269,7 +278,6 @@ async def login_complete(
 
     user.failed_logins = 0
     user.locked_until = None
-    is_admin = user.role == ROLE_ADMIN
 
     default_next = f"{settings.admin_base}/" if is_admin else "/account"
     response = JSONResponse(

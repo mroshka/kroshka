@@ -1,4 +1,4 @@
-"""Роли сотрудников с минимальными правами и обязательный второй фактор."""
+"""Один администратор: владелец ровно один, повышение прав через веб невозможно."""
 from __future__ import annotations
 
 import re
@@ -7,126 +7,68 @@ import pyotp
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app import crypto, twofa
 from app.auth import find_user_by_email
 from app.db import SessionLocal
 from app.main import app
-from app.models import AuditLog, User, UserSession
+from app.models import ALL_PERMISSIONS, AuditLog, User, UserSession, permissions_for
+from app.security import hash_password
 
 from .conftest import ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, csrf, login, make_admin, make_user, sudo
 
 CSRF_RE = re.compile(r'name="csrf_token" value="([^"]+)"')
 
 
-def _staff(email: str, staff_role: str) -> int:
-    user_id = make_user(email, password=ADMIN_PASSWORD, role="admin")
+def test_admin_is_single_owner_with_all_permissions(client):
+    admin_id = make_admin()
     with SessionLocal() as db:
-        user = db.get(User, user_id)
-        user.staff_role = staff_role
-        db.commit()
-    return user_id
+        admin = db.get(User, admin_id)
+        assert admin.role == "admin"
+        # Должность владельца всегда superadmin, даже если её пытались задать иную.
+        assert admin.staff_role == "superadmin"
+        assert permissions_for(admin) == ALL_PERMISSIONS
+        assert permissions_for(User.build(
+            email="buyer@bakery.test",
+            password_hash=hash_password(USER_PASSWORD),
+            display_name="Покупатель",
+        )) == frozenset()
 
 
-@pytest.mark.parametrize(
-    ("staff_role", "allowed", "denied"),
-    [
-        (
-            "content_editor",
-            ["/admin/", "/admin/products", "/admin/products/new"],
-            ["/admin/orders", "/admin/reservations", "/admin/users", "/admin/audit"],
-        ),
-        (
-            "order_manager",
-            ["/admin/", "/admin/orders", "/admin/reservations"],
-            ["/admin/products", "/admin/products/new", "/admin/users", "/admin/audit"],
-        ),
-        (
-            "support",
-            ["/admin/", "/admin/orders", "/admin/reservations"],
-            ["/admin/products/new", "/admin/users", "/admin/audit"],
-        ),
-        (
-            "finance",
-            ["/admin/"],
-            ["/admin/orders", "/admin/products", "/admin/users", "/admin/audit"],
-        ),
-    ],
-)
-def test_staff_role_can_only_open_permitted_sections(client, staff_role, allowed, denied):
-    email = f"{staff_role}@bakery.test"
-    _staff(email, staff_role)
-    client.cookies.clear()
-    assert login(client, email, ADMIN_PASSWORD).status_code == 303
-
-    for path in allowed:
-        assert client.get(path).status_code == 200, (staff_role, path)
-    for path in denied:
-        assert client.get(path).status_code == 404, (staff_role, path)
-
-
-def test_finance_dashboard_does_not_expose_orders_or_customer_email(client):
-    make_user("private-customer@bakery.test")
-    _staff("finance-view@bakery.test", "finance")
-    client.cookies.clear()
-    login(client, "finance-view@bakery.test", ADMIN_PASSWORD)
-
-    page = client.get("/admin/")
-    assert page.status_code == 200
-    assert "в работе и выдано" in page.text
-    assert "private-customer@bakery.test" not in page.text
-    assert "/admin/orders" not in page.text
-    assert "/admin/users" not in page.text
-
-
-def test_superadmin_keeps_full_panel_access(client):
+def test_database_forbids_second_admin(client):
+    """Частичный уникальный индекс не даёт вставить второго админа даже в обход кода."""
     make_admin()
-    client.cookies.clear()
-    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    for path in (
-        "/admin/",
-        "/admin/products",
-        "/admin/orders",
-        "/admin/reservations",
-        "/admin/users",
-        "/admin/audit",
-    ):
-        assert client.get(path).status_code == 200, path
-
-
-def test_support_cannot_post_product_even_with_csrf(client):
-    """Скрытая кнопка — не защита: POST без права получает 404 до step-up."""
-    _staff("support-post@bakery.test", "support")
-    client.cookies.clear()
-    login(client, "support-post@bakery.test", ADMIN_PASSWORD)
-    token = CSRF_RE.search(client.get("/admin/").text).group(1)
-
-    r = client.post(
-        "/admin/products/new",
-        data={
-            "name": "Чужое",
-            "slug": "chuzhoe",
-            "description": "",
-            "price": "10.00",
-            "stock": "1",
-            "is_active": "on",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    assert r.status_code == 404
-
     with SessionLocal() as db:
-        row = db.scalar(select(AuditLog).where(AuditLog.event == "admin.permission"))
-        assert row is not None
-        assert "products.manage" in row.detail
+        second = User.build(
+            email="second-admin@bakery.test",
+            password_hash=hash_password(ADMIN_PASSWORD),
+            display_name="Второй",
+            role="admin",
+        )
+        db.add(second)
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
 
 
-def test_promotion_without_second_factor_is_rejected(client):
-    _staff("root-promote@bakery.test", "superadmin")
-    target_id = make_user("promote-no2fa@bakery.test")
-    client.cookies.clear()
-    login(client, "root-promote@bakery.test", ADMIN_PASSWORD)
+def test_users_page_has_no_role_controls(client):
+    make_admin()
+    make_user("buyer-page@bakery.test")
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
+    html = client.get("/admin/users").text
+    assert 'name="role"' not in html
+    assert 'name="staff_role"' not in html
+    assert "владелец" in html
+    assert "единственный администратор" in html
+    assert "Заблокировать" in html
+
+
+def test_promotion_attempt_is_denied_and_audited(client):
+    """Дописанные в POST role=admin / staff_role не работают: отказ + запись в журнал."""
+    make_admin()
+    target_id = make_user("promote-me@bakery.test")
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
     sudo(client, ADMIN_PASSWORD)
     token = csrf(client, "/admin/users")
 
@@ -138,10 +80,9 @@ def test_promotion_without_second_factor_is_rejected(client):
             "is_active": "on",
             "csrf_token": token,
         },
-        follow_redirects=True,
+        follow_redirects=False,
     )
-    assert r.status_code == 200
-    assert "включить TOTP или passkey" in r.text
+    assert r.status_code == 303
 
     with SessionLocal() as db:
         target = db.get(User, target_id)
@@ -149,87 +90,82 @@ def test_promotion_without_second_factor_is_rejected(client):
         assert target.staff_role is None
         denied = db.scalar(
             select(AuditLog).where(
-                AuditLog.event == "admin.user.update", AuditLog.outcome == "deny"
+                AuditLog.event == "admin.user.escalation_denied", AuditLog.outcome == "deny"
             )
         )
         assert denied is not None
-        assert denied.detail == "second factor required"
+        assert "single-admin policy" in denied.detail
+        # Второго администратора в базе нет.
+        assert db.query(User).filter(User.role == "admin").count() == 1
 
 
-def test_promotion_with_second_factor_sets_staff_role(client):
-    _staff("root-promote2@bakery.test", "superadmin")
-    target_id = make_user("promote-ok@bakery.test")
-    with SessionLocal() as db:
-        db.get(User, target_id).totp_enabled = True
-        db.commit()
+def test_admin_can_block_and_unblock_customer(client):
+    admin_id = make_admin()
+    target_id = make_user("block-me@bakery.test")
 
-    client.cookies.clear()
-    login(client, "root-promote2@bakery.test", ADMIN_PASSWORD)
+    other = TestClient(app)
+    try:
+        assert login(other, "block-me@bakery.test", USER_PASSWORD).status_code == 303
+        assert other.get("/account").status_code == 200
+    finally:
+        other.close()
+
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
     sudo(client, ADMIN_PASSWORD)
     token = csrf(client, "/admin/users")
 
     r = client.post(
         f"/admin/users/{target_id}",
-        data={
-            "role": "admin",
-            "staff_role": "content_editor",
-            "is_active": "on",
-            "csrf_token": token,
-        },
+        data={"is_active": "off", "csrf_token": token},
         follow_redirects=False,
     )
     assert r.status_code == 303
     with SessionLocal() as db:
         target = db.get(User, target_id)
-        assert target.role == "admin"
-        assert target.staff_role == "content_editor"
-        row = db.scalar(
-            select(AuditLog).where(
-                AuditLog.event == "admin.user.update", AuditLog.outcome == "ok"
-            )
-        )
-        assert row is not None
-        assert "content_editor" in row.detail
-
-
-def test_staff_role_change_revokes_target_sessions(client):
-    _staff("root-revoke@bakery.test", "superadmin")
-    target_id = _staff("editor-revoke@bakery.test", "order_manager")
-
-    other = TestClient(app)
-    try:
-        assert login(other, "editor-revoke@bakery.test", ADMIN_PASSWORD).status_code == 303
-        assert other.get("/account").status_code == 200
-    finally:
-        other.close()
-
-    # Должность меняется только у сотрудника с включённым вторым фактором.
-    with SessionLocal() as db:
-        db.get(User, target_id).totp_enabled = True
-        db.commit()
-
-    client.cookies.clear()
-    login(client, "root-revoke@bakery.test", ADMIN_PASSWORD)
-    sudo(client, ADMIN_PASSWORD)
-    token = csrf(client, "/admin/users")
-    r = client.post(
-        f"/admin/users/{target_id}",
-        data={
-            "role": "admin",
-            "staff_role": "content_editor",
-            "is_active": "on",
-            "csrf_token": token,
-        },
-        follow_redirects=False,
-    )
-    assert r.status_code == 303
-    with SessionLocal() as db:
+        assert target.is_active is False
         active = db.scalars(
             select(UserSession).where(
                 UserSession.user_id == target_id, UserSession.revoked_at.is_(None)
             )
         ).all()
-        assert active == [], [(s.id, s.user_id, s.revoked_at) for s in active]
+        assert active == []
+
+    token = csrf(client, "/admin/users")
+    r = client.post(
+        f"/admin/users/{target_id}",
+        data={"is_active": "on", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        assert db.get(User, target_id).is_active is True
+        # Владелец не пострадал.
+        assert db.get(User, admin_id).role == "admin"
+
+
+def test_owner_account_cannot_be_blocked_or_demoted(client):
+    admin_id = make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD, next_url="/admin/")
+    sudo(client, ADMIN_PASSWORD)
+    token = csrf(client, "/admin/users")
+
+    for payload in (
+        {"role": "user", "csrf_token": token},
+        {"is_active": "off", "csrf_token": token},
+    ):
+        r = client.post(f"/admin/users/{admin_id}", data=payload, follow_redirects=False)
+        assert r.status_code == 303
+
+    with SessionLocal() as db:
+        admin = db.get(User, admin_id)
+        assert admin.role == "admin"
+        assert admin.is_active is True
+        denied = db.scalars(
+            select(AuditLog).where(
+                AuditLog.event == "admin.user.update", AuditLog.outcome == "deny"
+            )
+        ).all()
+        assert any(row.detail == "owner protected" for row in denied)
 
 
 def test_mandatory_admin_cannot_disable_last_second_factor(client, monkeypatch):

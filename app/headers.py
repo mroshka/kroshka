@@ -78,6 +78,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Закрытые разделы не индексируются даже если на них когда-нибудь
         # появится внешняя ссылка. robots.txt для этого недостаточно: он
         # только просит, а заголовок — прямой запрет для поисковика.
+        # noai/noimageai — вежливая просьба к ИИ-краулерам не использовать
+        # содержимое; тем, кто её игнорирует, адресованы ловушки Admin Shield.
         path = request.url.path
         if (
             path == settings.admin_base
@@ -85,7 +87,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             or path.startswith("/account")
             or path.startswith("/login/2fa")
         ):
-            response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+            response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive, noai, noimageai"
+        else:
+            response.headers["X-Robots-Tag"] = "noai, noimageai"
 
         if settings.is_prod:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"

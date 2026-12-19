@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from . import auth, passkeys
 from .config import settings
 from .db import get_db
-from .models import ROLE_ADMIN, STAFF_ROLE_LABELS, User, UserSession, permissions_for
+from .models import ROLE_ADMIN, User, UserSession, permissions_for
 from .security import anon_csrf_token, anon_csrf_valid, csrf_valid, safe_next_url
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
@@ -69,9 +69,9 @@ def load_context(request: Request, db: DbDep) -> None:
         if user is not None and user.is_active:
             request.state.user = user
             request.state.permissions = permissions_for(user)
-            request.state.staff_role_label = (
-                STAFF_ROLE_LABELS.get(user.staff_role or "", "") if user.role == ROLE_ADMIN else ""
-            )
+            # Владелец в системе один; должностей сотрудников через веб больше
+            # не назначают. Подпись в шапке панели — просто «Владелец».
+            request.state.staff_role_label = "Владелец" if user.role == ROLE_ADMIN else ""
             request.state.view_user = SimpleNamespace(
                 id=user.id,
                 email=user.email_plain,

@@ -70,6 +70,15 @@
     <span>© 2026 {{ site_name }}, {{ contacts.city }}</span>
     {% if request_id %}<span class="muted">rid: {{ request_id[:8] }}</span>{% endif %}
   </div>
+  {# Canary-ловушки: ссылки невидимы человеку (класс .trap-links) и закрыты
+     от фокуса/скринридеров. Живой посетитель по ним не перейдёт, а вот
+     наивный краулер или ИИ-агент, обходящий все href на странице, попадёт
+     прямо в Admin Shield и получит зачётный страйк (после пяти — бан). #}
+  <div class="trap-links" aria-hidden="true">
+    <a href="/wp-login.php" rel="nofollow" tabindex="-1">Вход в панель</a>
+    <a href="/.env" rel="nofollow" tabindex="-1">config</a>
+    <a href="/phpmyadmin" rel="nofollow" tabindex="-1">database</a>
+  </div>
 </footer>
 <script src="/static/app.js" nonce="{{ csp_nonce }}" defer></script>
 </body>

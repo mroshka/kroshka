@@ -145,6 +145,10 @@ class Settings:
         # Honeypot: после N обращений к «чужим» админ-путям IP уходит в бан.
         self.admin_honeypot_strikes: int = _int("ADMIN_HONEYPOT_STRIKES", 5)
         self.admin_ban_minutes: int = _int("ADMIN_BAN_MINUTES", 30)
+        # Tarpit: сколько миллисекунд «думать» перед ответом на приманку.
+        # Сканер и ИИ-агент платят за каждый такой запрос, человек туда не ходит.
+        # 0 — выключено (значение по умолчанию для тестов и локальной разработки).
+        self.honeypot_delay_ms: int = _int("HONEYPOT_DELAY_MS", 0)
         # Аварийная блокировка панели: env или файл .admin-lock в корне проекта.
         self.admin_lockdown: bool = _bool("ADMIN_LOCKDOWN", False)
         # Задержка перед ответом на неудачный админский вход (мс). Перебор

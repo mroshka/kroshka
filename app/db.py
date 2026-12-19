@@ -161,6 +161,15 @@ def _apply_light_migrations() -> None:
                     "WHERE role = 'admin' AND staff_role IS NULL"
                 )
             )
+            # Владелец ровно один: частичный уникальный индекс не даёт создать
+            # второго администратора даже в обход приложения. На чистой базе
+            # индекс уже создан из модели, здесь — доводим существующие.
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_single_admin "
+                    "ON users(role) WHERE role = 'admin'"
+                )
+            )
         if "audit_log" in existing_tables:
             conn.execute(
                 text(
