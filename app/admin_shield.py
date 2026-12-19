@@ -268,6 +268,16 @@ class AdminShieldMiddleware(BaseHTTPMiddleware):
         if not interesting:
             return await call_next(request)
 
+        # Tarpit для приманок: «думаем» до открытия сессии БД, чтобы спящий
+        # таймер не держал соединение из пула (поток сканеров иначе выел бы
+        # пул и затормозил бы витрину). POST в приманку не спит — он банится.
+        if (
+            is_decoy(path)
+            and request.method in ("GET", "HEAD", "OPTIONS")
+            and settings.honeypot_delay_ms > 0
+        ):
+            await asyncio.sleep(settings.honeypot_delay_ms / 1000)
+
         with SessionLocal() as db:
             ip = client_ip(request)
 
@@ -301,11 +311,6 @@ class AdminShieldMiddleware(BaseHTTPMiddleware):
                 if just_banned:
                     _note_trap(db, request, ip, path, event="admin.honeypot.ban")
                     return PlainTextResponse("Access denied", status_code=403)
-                # 2b. Tarpit: приманка «думает» перед ответом. Человеку сюда
-                #     незачем, а перебор словаря и обход ИИ-агентом замедляется
-                #     в разы. asyncio.sleep не блокирует воркер.
-                if settings.honeypot_delay_ms > 0:
-                    await asyncio.sleep(settings.honeypot_delay_ms / 1000)
                 return PlainTextResponse("Not Found", status_code=404)
 
             # 3. Аварийный замок: панель закрыта целиком, ответ неотличим от 404.
