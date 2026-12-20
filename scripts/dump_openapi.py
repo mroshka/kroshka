@@ -502,6 +502,10 @@ ROUTES: list[Route] = [
     Route("get", "/favicon.ico", "service", "Иконка сайта",
           "Редирект 308 на `/static/favicon.svg`. Нужен потому, что браузеры просят "
           "`/favicon.ico` даже при наличии `<link rel=\"icon\">`, а 404 в логах — лишний шум."),
+    Route("get", "/.well-known/cyberpassport-verification.txt", "service", "Подтверждение домена для VERIX",
+          "Публичный токен из переменной `CYBERPASSPORT_VERIFICATION` обычным текстом — "
+          "его читает сканер VERIX «КиберПаспорт» по HTTPS без редиректов. Пока переменная "
+          "не задана, адрес отвечает 404."),
 ]
 
 TAGS = [

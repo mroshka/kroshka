@@ -268,6 +268,10 @@ class Settings:
             raise RuntimeError("SECURITY_ALERT_WEBHOOK must use https:// in production")
 
         self.allow_register: bool = _bool("ALLOW_REGISTER", True)
+        # Токен подтверждения владения доменом для VERIX «КиберПаспорт»
+        # (https://kroshka.dpdns.org/.well-known/cyberpassport-verification.txt).
+        # Не секрет: его читает сканер VERIX. Пусто — адрес отвечает 404.
+        self.cyberpassport_verification: str = os.getenv("CYBERPASSPORT_VERIFICATION", "").strip()
         # Потолок размера тела запроса: наши формы — единицы килобайт,
         # 1 МиБ с запасом. Нужен против «залил 50 МБ в форму» (см. app/limits.py).
         self.max_body_bytes: int = _int("MAX_BODY_BYTES", 1024 * 1024)

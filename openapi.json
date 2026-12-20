@@ -2310,6 +2310,29 @@
         "description": "Редирект 308 на `/static/favicon.svg`. Нужен потому, что браузеры просят `/favicon.ico` даже при наличии `<link rel=\"icon\">`, а 404 в логах — лишний шум.",
         "security": []
       }
+    },
+    "/.well-known/cyberpassport-verification.txt": {
+      "get": {
+        "tags": [
+          "service"
+        ],
+        "summary": "Подтверждение домена для VERIX",
+        "operationId": "get_.well-known_cyberpassport-verification.txt",
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Публичный токен из переменной `CYBERPASSPORT_VERIFICATION` обычным текстом — его читает сканер VERIX «КиберПаспорт» по HTTPS без редиректов. Пока переменная не задана, адрес отвечает 404.",
+        "security": []
+      }
     }
   },
   "components": {

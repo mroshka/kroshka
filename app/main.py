@@ -125,6 +125,19 @@ def healthz() -> PlainTextResponse:
     return PlainTextResponse("ok")
 
 
+@app.get("/.well-known/cyberpassport-verification.txt", include_in_schema=False)
+def cyberpassport_verification() -> PlainTextResponse:
+    """Подтверждение владения доменом для VERIX «КиберПаспорт».
+
+    Токен публичный по замыслу: сканер VERIX читает его по HTTPS без
+    редиректов. Пока переменная окружения не задана, адрес отвечает 404.
+    """
+    token = settings.cyberpassport_verification
+    if not token:
+        raise HTTPException(status_code=404)
+    return PlainTextResponse(token + "\n", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/robots.txt", include_in_schema=False)
 def robots() -> PlainTextResponse:
     """Закрываем весь сайт от индексации.

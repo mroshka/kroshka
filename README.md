@@ -665,7 +665,7 @@ ADMIN_EMAIL=admin@bakery.local ADMIN_PASSWORD='Свой-Сложный-Паро�
 | `POST` | `/admin/products/{id}/delete` | снять с продажи | админ + step-up |
 | `POST` | `/admin/users/{id}` | роль / блокировка | админ + step-up |
 
-Полный список — 52 пути, все с телами запросов, кодами ответов и ограничениями полей.
+Полный список — 53 пути, все с телами запросов, кодами ответов и ограничениями полей.
 
 Пример:
 
@@ -699,7 +699,7 @@ curl -s "http://127.0.0.1:8000/api/v1/products?limit=1"
 ## Тесты
 
 ```bash
-.venv/bin/python -m pytest -q      # 258 тестов, 2 пропуска без Postgres
+.venv/bin/python -m pytest -q      # 259 тестов, 2 пропуска без Postgres
 ```
 
 Покрыто: CSRF (три сценария), RBAC, IDOR, mass assignment, подмена цены,
@@ -766,7 +766,7 @@ bakery/
 │   ├── revoke_sessions.py   массовый отзыв сессий и устройств
 │   ├── pii_report.py    проверка, что PII в базе не лежат открыто
 │   └── dump_openapi.py  генерация openapi.json / openapi.yaml
-├── tests/               14 файлов, 258 тестов (см. раздел «Тесты»)
+├── tests/               14 файлов, 259 тестов (см. раздел «Тесты»)
 ├── deploy/              nginx.conf, Dockerfile, docker-compose, systemd unit
 ├── openapi.yaml         описание API
 ├── docs/ЗАЩИТА.md       разбор по модулям + сценарии атак

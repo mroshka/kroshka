@@ -1183,3 +1183,15 @@ def test_account_lists_and_revokes_active_sessions(client):
         assert client.get("/account", follow_redirects=False).status_code == 303
     finally:
         other.close()
+
+
+def test_cyberpassport_verification_file(client, monkeypatch):
+    """Файл подтверждения домена для VERIX: без токена — 404, с токеном — text/plain."""
+    monkeypatch.setattr(settings, "cyberpassport_verification", "")
+    assert client.get("/.well-known/cyberpassport-verification.txt").status_code == 404
+
+    monkeypatch.setattr(settings, "cyberpassport_verification", "cp-token-123")
+    r = client.get("/.well-known/cyberpassport-verification.txt", follow_redirects=False)
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    assert r.text == "cp-token-123\n"
