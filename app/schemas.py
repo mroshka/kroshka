@@ -89,6 +89,8 @@ class AdminProductForm(StrictForm):
     price: str = Field(min_length=1, max_length=16)  # рубли строкой, парсим в Decimal
     stock: int = Field(ge=0, le=9999)
     is_active: bool = False
+    # Версия из скрытого поля формы (оптимистичная блокировка при редактировании).
+    version: str = Field(default="0", max_length=8)
 
     @field_validator("name")
     @classmethod
@@ -147,6 +149,8 @@ class SecurityAlertForm(StrictForm):
     action: str = Field(min_length=4, max_length=8)
     url: str = Field(default="", max_length=500)
     secret: str = Field(default="", max_length=256)
+    # Версия настройки из скрытого поля формы (оптимистичная блокировка).
+    version: str = Field(default="0", max_length=8)
 
     @field_validator("action")
     @classmethod

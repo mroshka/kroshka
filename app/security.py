@@ -5,12 +5,15 @@
 """
 from __future__ import annotations
 
+import functools
+import gzip
 import hashlib
 import hmac
 import re
 import secrets
 import unicodedata
 from datetime import datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from argon2 import PasswordHasher
@@ -70,6 +73,24 @@ def dummy_verify() -> None:
 
 _PWNED_HINTS = {"password", "qwerty", "123456", "admin", "letmein", "bakery", "parol", "qwerty123"}
 
+# Список самых частых паролей из утечек: NCSC Top 100 000 (SecLists,
+# Passwords/Common-Credentials/100k-most-used-passwords-NCSC.txt,
+# SHA-256 исходника c2e5696882c603b76bb67a47ee970897e5a76fc4c3f5547abe3d0ca340c576e0).
+# В репозитории лежат только SHA-256-хэши паролей длиной >= MIN_PASSWORD_LEN:
+# открытых паролей в файле нет, а по хэшу проверить кандидата можно офлайн,
+# без отправки пароля во внешний сервис.
+_BLOCKED_FILE = Path(__file__).resolve().parent / "data" / "blocked_passwords.txt.gz"
+
+
+@functools.lru_cache(maxsize=1)
+def blocked_password_hashes() -> frozenset[str]:
+    """Хэши паролей из утечек. Нет файла — пустое множество (сайт работает)."""
+    try:
+        with gzip.open(_BLOCKED_FILE, "rt", encoding="ascii") as fh:
+            return frozenset(line.strip() for line in fh if line.strip())
+    except OSError:
+        return frozenset()
+
 
 def password_problems(password: str, email: str = "") -> list[str]:
     """Политика паролей. Без «сложных символов» — длина важнее (NIST SP 800-63B)."""
@@ -81,6 +102,8 @@ def password_problems(password: str, email: str = "") -> list[str]:
     low = password.lower()
     if any(h in low for h in _PWNED_HINTS):
         problems.append("Пароль содержит типовую основу (password/qwerty/123456/admin…)")
+    if hashlib.sha256(password.encode("utf-8")).hexdigest() in blocked_password_hashes():
+        problems.append("Этот пароль есть в списках утечек — выберите другой")
     if email and email.split("@")[0].lower() in low and len(email.split("@")[0]) >= 3:
         problems.append("Пароль не должен содержать логин/e-mail")
     if len(set(password)) < 5:

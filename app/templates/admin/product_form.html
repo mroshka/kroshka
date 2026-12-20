@@ -6,6 +6,7 @@
 <form method="post" class="panel"
       action="{{ (admin_base ~ '/products/' ~ product.id ~ '/edit') if product else (admin_base ~ '/products/new') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if product %}<input type="hidden" name="version" value="{{ product.version }}">{% endif %}
   <label>Название
     <input type="text" name="name" required minlength="2" maxlength="120" value="{{ form.name or '' }}">
   </label>

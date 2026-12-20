@@ -278,3 +278,69 @@ def test_webhook_test_button_reports_failure(client, monkeypatch):
     with SessionLocal() as db:
         status = auth.load_alert_delivery_status(db)
         assert status is not None and status["ok"] is False and status["status"] == 502
+
+
+def test_webhook_settings_use_optimistic_locking(client):
+    """Устаревшая форма настроек webhook не затирает свежее сохранение."""
+    make_admin()
+    login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    sudo(client, ADMIN_PASSWORD)
+
+    page = client.get("/admin/security")
+    assert 'name="version" value="0"' in page.text
+
+    url = "https://ntfy.sh/kroshka-lock-topic-not-real"
+    token = csrf(client, "/admin/security")
+    r = client.post(
+        "/admin/security",
+        data={"action": "save", "url": url, "secret": "s1", "version": "0", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        assert db.get(AppSetting, auth.ALERT_SETTING_KEY).version == 1
+
+    # Вторая вкладка со старой версией — отказ, URL не меняется.
+    token = csrf(client, "/admin/security")
+    r = client.post(
+        "/admin/security",
+        data={
+            "action": "save",
+            "url": "https://ntfy.sh/other-topic-not-real",
+            "secret": "s2",
+            "version": "0",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        row = db.get(AppSetting, auth.ALERT_SETTING_KEY)
+        assert row.version == 1
+        assert auth.load_security_alert_config(db)[0] == url
+        denied = db.scalar(
+            select(AuditLog).where(
+                AuditLog.event == "admin.security.alert_settings", AuditLog.outcome == "deny"
+            )
+        )
+        assert denied is not None and "stale version" in denied.detail
+
+    # Свежая версия из формы — сохраняется, версия растёт.
+    page = client.get("/admin/security")
+    assert 'name="version" value="1"' in page.text
+    token = csrf(client, "/admin/security")
+    r = client.post(
+        "/admin/security",
+        data={
+            "action": "save",
+            "url": "https://ntfy.sh/other-topic-not-real",
+            "secret": "s2",
+            "version": "1",
+            "csrf_token": token,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    with SessionLocal() as db:
+        assert db.get(AppSetting, auth.ALERT_SETTING_KEY).version == 2
+        assert auth.load_security_alert_config(db)[0] == "https://ntfy.sh/other-topic-not-real"

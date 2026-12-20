@@ -100,6 +100,9 @@ _LIGHT_MIGRATIONS: dict[str, dict[str, str]] = {
         # видит только администратор, а не любой, у кого есть ссылка.
         "user_id": "INTEGER",
     },
+    # Оптимистичная блокировка: версия строки для форм редактирования.
+    "products": {"version": "INTEGER DEFAULT 0 NOT NULL"},
+    "app_settings": {"version": "INTEGER DEFAULT 0 NOT NULL"},
 }
 
 # Тот же DDL, но в терминах PostgreSQL: `DEFAULT 0` для BOOLEAN и тип DATETIME
@@ -134,6 +137,9 @@ def _apply_light_migrations() -> None:
             present = {c["name"] for c in inspector.get_columns(table)}
             for name, ddl in columns.items():
                 if name not in present:
+                    # Имена таблиц, колонок и DDL берутся только из константы
+                    # _LIGHT_MIGRATIONS выше, пользовательского ввода здесь нет.
+                    # nosemgrep: kroshka-sql-string-interpolation
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {_ddl(ddl)}"))
 
         # twofa_method больше не используется: резервные коды перестали быть

@@ -61,6 +61,7 @@
   <form method="post" action="{{ admin_base }}/security" class="order-box">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="action" value="save">
+    <input type="hidden" name="version" value="{{ alert_version }}">
     <label class="grow">HTTPS URL приёмника
       <input type="url" name="url" required maxlength="500" value="{{ webhook_url }}"
              placeholder="https://ntfy.sh/длинное-случайное-имя-темы" autocomplete="off">

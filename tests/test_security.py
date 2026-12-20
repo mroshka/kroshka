@@ -934,8 +934,11 @@ def test_light_migration_ddl_is_translated_for_postgres():
         for ddl in columns.values():
             translated = _ddl(ddl, sqlite=False)
             assert "DATETIME" not in translated, translated
-            assert "DEFAULT 0" not in translated, translated
-            assert "DEFAULT 1" not in translated, translated
+            # DEFAULT 0/1 недопустим только для BOOLEAN; INTEGER DEFAULT 0
+            # в PostgreSQL валиден (версии строк для оптимистичной блокировки).
+            if "BOOLEAN" in translated:
+                assert "DEFAULT 0" not in translated, translated
+                assert "DEFAULT 1" not in translated, translated
 
 
 def test_schema_compiles_for_postgres():
@@ -1195,3 +1198,77 @@ def test_cyberpassport_verification_file(client, monkeypatch):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/plain")
     assert r.text == "cp-token-123\n"
+
+
+def test_session_limit_evicts_oldest(client):
+    """На аккаунт живёт не больше MAX_SESSIONS_PER_USER сессий; новые вытесняют старые."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    email = "limit@bakery.test"
+    uid = make_user(email)
+    created: list[str] = []
+    clients: list[TestClient] = []
+    try:
+        # Разные браузеры = разные cookie-jar: вход в новом не гасит прежний.
+        for _ in range(settings.max_sessions_per_user + 2):
+            other = TestClient(app, base_url="http://testserver")
+            clients.append(other)
+            r = login(other, email, USER_PASSWORD)
+            assert r.status_code == 303
+            with SessionLocal() as db:
+                created = [
+                    row.id
+                    for row in db.scalars(
+                        select(UserSession)
+                        .where(UserSession.user_id == uid)
+                        .order_by(UserSession.created_at.asc(), UserSession.id.asc())
+                    ).all()
+                ]
+        assert len(created) == settings.max_sessions_per_user + 2
+        with SessionLocal() as db:
+            active = {
+                row.id
+                for row in db.scalars(
+                    select(UserSession).where(UserSession.user_id == uid, UserSession.revoked_at.is_(None))
+                ).all()
+            }
+            assert len(active) == settings.max_sessions_per_user
+            # Самые ранние две сессии погашены, последние остались живы.
+            assert active == set(created[2:])
+        # Погашенная cookie больше не пускает: первый «браузер» разлогинен.
+        assert clients[0].get("/account", follow_redirects=False).status_code == 303
+        assert clients[-1].get("/account", follow_redirects=False).status_code == 200
+    finally:
+        for other in clients:
+            other.close()
+
+
+def test_registration_rejects_compromised_password(client):
+    """Пароль из списка утечек (NCSC) не принимается, даже если формально длинный."""
+    from app.security import blocked_password_hashes, password_problems
+
+    assert len(blocked_password_hashes()) > 5000
+    assert any("утечек" in p for p in password_problems("iloveyou123", "user@bakery.test"))
+    assert password_problems("Kroshka-9f3Kx!mQ2v", "user@bakery.test") == []
+
+    token = csrf(client, "/register")
+    r = client.post(
+        "/register",
+        data={
+            "email": "leak@bakery.test",
+            "display_name": "Тест",
+            "password": "iloveyou123",
+            "password2": "iloveyou123",
+            "csrf_token": token,
+        },
+    )
+    assert r.status_code == 200
+    assert "утечек" in r.text
+    assert find_user_by_email(SessionLocal(), "leak@bakery.test") is None
+
+
+def test_body_limit_default_is_64_kib():
+    """Потолок тела запроса — 64 КиБ, а не мегабайт: формам больше не нужно."""
+    assert settings.max_body_bytes <= 64 * 1024

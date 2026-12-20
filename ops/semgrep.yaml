@@ -1,0 +1,129 @@
+# Semgrep-правила для «Крошки»: статический поиск опасных конструкций в коде.
+# Запуск (локально или в CI):
+#   semgrep --config ops/semgrep.yaml --error app scripts
+# Правила намеренно узкие: только то, что в этом проекте не должно появляться
+# никогда. Ложные срабатывания допустимы только в тестах — их исключаем путями.
+rules:
+  - id: kroshka-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: Не используйте eval/exec/compile — динамический код в веб-приложении недопустим.
+    paths:
+      include: [app, scripts]
+      exclude: [tests]
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: compile(...)
+
+  - id: kroshka-unsafe-deserialization
+    languages: [python]
+    severity: ERROR
+    message: Небезопасная десериализация. Используйте json и явную проверку схемы.
+    paths:
+      include: [app, scripts]
+      exclude: [tests]
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+      - pattern: marshal.loads(...)
+      - pattern: yaml.load(...)
+      - pattern: yaml.unsafe_load(...)
+
+  - id: kroshka-shell-true
+    languages: [python]
+    severity: ERROR
+    message: Запуск внешних команд через shell=True/os.system — только фиксированные аргументы, без пользовательского ввода.
+    paths:
+      include: [app, scripts]
+      exclude: [tests]
+    pattern-either:
+      - pattern: subprocess.$F(..., shell=True, ...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+
+  - id: kroshka-sql-string-interpolation
+    languages: [python]
+    severity: ERROR
+    message: SQL собирается строкой. Используйте ORM или параметры text("... :name").
+    paths:
+      include: [app]
+      exclude: [tests]
+    pattern-either:
+      - pattern: text(f"...")
+      - pattern: text("..." % ...)
+      - pattern: text("...".format(...))
+      - pattern: text($X + ...)
+
+  - id: kroshka-weak-hash
+    languages: [python]
+    severity: ERROR
+    message: MD5/SHA-1 непригодны для паролей и подписей. Нужны Argon2id, HMAC-SHA-256 или secrets.
+    paths:
+      include: [app, scripts]
+      exclude: [tests]
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+      - pattern: hashlib.new("md5", ...)
+      - pattern: hashlib.new("sha1", ...)
+
+  - id: kroshka-insecure-random
+    languages: [python]
+    severity: ERROR
+    message: random не криптостойкий. Для токенов, кодов и ключей — secrets.
+    paths:
+      include: [app]
+      exclude: [tests]
+    pattern-either:
+      - pattern: random.random(...)
+      - pattern: random.randint(...)
+      - pattern: random.choice(...)
+      - pattern: random.choices(...)
+      - pattern: random.sample(...)
+
+  - id: kroshka-tls-verify-disabled
+    languages: [python]
+    severity: ERROR
+    message: Проверка TLS-сертификата отключена (verify=False). Это прямой MITM.
+    paths:
+      include: [app, scripts]
+      exclude: [tests]
+    pattern-either:
+      - pattern: $C.get(..., verify=False, ...)
+      - pattern: $C.post(..., verify=False, ...)
+      - pattern: $C.request(..., verify=False, ...)
+      - pattern: $C.send(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+
+  - id: kroshka-jinja-safe-filter
+    languages: [generic]
+    severity: ERROR
+    message: Фильтр |safe отключает автоэкранирование Jinja2 — это XSS. Передавайте данные как есть.
+    paths:
+      include:
+        - app/templates/**/*.html
+    pattern-regex: '\|\s*safe\b'
+
+  - id: kroshka-html-sink
+    languages: [generic]
+    severity: ERROR
+    message: Ручная вставка HTML из данных (innerHTML/insertAdjacentHTML/document.write) — XSS. Используйте textContent.
+    paths:
+      include:
+        - app/templates/**/*.html
+        - app/static/**/*.js
+    pattern-regex: '(\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\()'
+
+  - id: kroshka-hardcoded-secret
+    languages: [python]
+    severity: ERROR
+    message: Похоже на зашитый секрет. Ключи и токены — только из окружения или файла вне репозитория.
+    paths:
+      include: [app]
+      exclude: [tests]
+    patterns:
+      - pattern: $VAR = "..."
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i)(secret|password|passwd|api_key|apikey|token|private_key)$

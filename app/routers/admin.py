@@ -15,10 +15,11 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from .. import admin_shield
+from .. import admin_shield, crypto, twofa
 from ..auth import (
     audit,
     authenticate,
+    claim_totp_step,
     clear_security_alert_config,
     clear_sensitive_failures,
     enforce_sensitive_rate_limit,
@@ -29,6 +30,7 @@ from ..auth import (
     note_sensitive_failure,
     revoke_all_user_sessions,
     save_security_alert_config,
+    security_alert_version,
     send_test_security_alert,
     verify_audit_chain,
 )
@@ -73,6 +75,15 @@ from ..templating import render
 router = APIRouter()
 
 AdminDep = Annotated[User, Depends(require_admin)]
+
+
+def _parse_version(raw: object) -> int:
+    """Версия из скрытого поля формы. Нечисло/пусто — заведомо устаревшая (-1)."""
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if raw.isdigit() and len(raw) <= 9:
+            return int(raw)
+    return -1
 CsrfDep = Annotated[None, Depends(csrf_protect)]
 
 # Каждый маршрут получает только своё атомарное право. Изменения дополнительно
@@ -311,6 +322,28 @@ async def product_update(product_id: int, request: Request, db: DbDep, admin: Pr
         "is_active": form.get("is_active") == "on",
     }
     raw = {k: (v if isinstance(v, str) or isinstance(v, bool) else "") for k, v in raw.items()}
+    # Оптимистичная блокировка: форма присылает версию, которую видела.
+    given_version = _parse_version(form.get("version"))
+    if given_version != product.version:
+        audit(
+            db,
+            request,
+            "admin.product.update",
+            outcome="deny",
+            actor=admin,
+            target=f"product:{product.id}",
+            detail=f"stale version {given_version}!={product.version}",
+        )
+        return render(
+            request,
+            "admin/product_form.html",
+            status_code=409,
+            page="admin",
+            admin=admin,
+            product=product,
+            form=raw,
+            error="Позиция уже изменена в другой вкладке. Проверьте поля и сохраните ещё раз.",
+        )
     try:
         data = AdminProductForm(**raw)  # type: ignore[arg-type]
         price_cents = data.price_cents()
@@ -340,6 +373,7 @@ async def product_update(product_id: int, request: Request, db: DbDep, admin: Pr
     product.price_cents = price_cents
     product.stock = data.stock
     product.is_active = data.is_active
+    product.version = int(product.version or 0) + 1
     product.updated_at = utcnow()
     audit(
         db,
@@ -581,6 +615,7 @@ def security_alerts_page(request: Request, db: DbDep, admin: AuditView):
         secret_configured=bool(secret),
         source=source,
         delivery=load_alert_delivery_status(db),
+        alert_version=security_alert_version(db),
     )
 
 
@@ -594,6 +629,7 @@ async def security_alerts_update(
             action=form.get("action") if isinstance(form.get("action"), str) else "",
             url=form.get("url") if isinstance(form.get("url"), str) else "",
             secret=form.get("secret") if isinstance(form.get("secret"), str) else "",
+            version=form.get("version") if isinstance(form.get("version"), str) else "0",
         )
     except ValidationError as exc:
         flash(request, error_message(exc))
@@ -639,6 +675,22 @@ async def security_alerts_update(
         flash(request, "Нужен HTTPS URL без логина и пароля в адресе")
         return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
 
+    # Оптимистичная блокировка: если настройку уже сохранили в другой вкладке
+    # или другим запросом, версия в базе не совпадёт с той, что видела форма.
+    current_version = security_alert_version(db)
+    if _parse_version(data.version) != current_version:
+        audit(
+            db,
+            request,
+            "admin.security.alert_settings",
+            outcome="deny",
+            actor=admin,
+            target="security",
+            detail=f"stale version {data.version}!={current_version}",
+        )
+        flash(request, "Настройка уже изменена в другой вкладке. Обновите страницу и повторите.")
+        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+
     existing_url, existing_secret, source = load_security_alert_config(db)
     secret = data.secret.strip()
     # Пустое поле секрета сохраняет прежний секрет для того же URL.
@@ -660,6 +712,7 @@ def confirm_page(request: Request, admin: AdminDep, next: str | None = None):
         page="admin",
         admin=admin,
         next=safe_next_url(next, request.app.state.admin_base),
+        sudo_minutes=settings.sudo_minutes,
     )
 
 
@@ -669,20 +722,49 @@ async def confirm_password(request: Request, db: DbDep, admin: AdminDep, _csrf: 
 
     form = await request.form()
     password = form.get("password") if isinstance(form.get("password"), str) else ""
+    code = form.get("code") if isinstance(form.get("code"), str) else ""
     next_url = safe_next_url(form.get("next") if isinstance(form.get("next"), str) else None, request.app.state.admin_base)
 
     enforce_sensitive_rate_limit(db, request, admin, "admin.sudo")
     if authenticate(db, admin.email_plain, password) is None:
         note_sensitive_failure(db, admin)
         audit(db, request, "admin.sudo", outcome="fail", actor=admin, detail="bad password")
-        return render(request, "admin/confirm.html", page="admin", admin=admin, next=next_url, error="Пароль неверен")
+        return render(
+            request,
+            "admin/confirm.html",
+            page="admin",
+            admin=admin,
+            next=next_url,
+            sudo_minutes=settings.sudo_minutes,
+            error="Пароль неверен",
+        )
+
+    # Step-up = пароль + второй фактор. Если у владельца включён TOTP, одного
+    # пароля мало: угнанной сессии недостаточно для смены цен и блокировок.
+    # Код проверяется с тем же запретом повтора, что и при входе: уже принятый
+    # шаг (в том числе код, которым только что вошли) второй раз не сработает.
+    if admin.totp_enabled:
+        secret = crypto.decrypt_secret(admin.totp_secret, str(admin.id))
+        ok, step = twofa.verify(secret, code, admin.totp_last_step)
+        if not ok or step is None or not claim_totp_step(db, admin, step):
+            note_sensitive_failure(db, admin)
+            audit(db, request, "admin.sudo", outcome="fail", actor=admin, detail="bad totp")
+            return render(
+                request,
+                "admin/confirm.html",
+                page="admin",
+                admin=admin,
+                next=next_url,
+                sudo_minutes=settings.sudo_minutes,
+                error="Код 2FA неверен или уже использован. Дождитесь нового кода в приложении.",
+            )
     clear_sensitive_failures(db, admin)
 
     sess = getattr(request.state, "session", None)
     if sess is not None:
         grant_sudo(db, sess)
-    audit(db, request, "admin.sudo", actor=admin)
-    flash(request, "Подтверждено на 10 минут")
+    audit(db, request, "admin.sudo", actor=admin, detail="password+totp" if admin.totp_enabled else "password")
+    flash(request, f"Подтверждено на {settings.sudo_minutes} минут")
     return RedirectResponse(next_url, status_code=303)
 
 

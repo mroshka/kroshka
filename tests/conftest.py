@@ -117,15 +117,32 @@ def make_product(slug: str = "hleb", name: str = "Хлеб", price_cents: int = 
         return product.id
 
 
-def sudo(client: TestClient, password: str = ADMIN_PASSWORD) -> None:
-    """Step-up: подтверждает пароль, чтобы админские POST прошли require_sudo."""
+def sudo(client: TestClient, password: str = ADMIN_PASSWORD, code: str | None = None) -> None:
+    """Step-up: пароль (+ код 2FA, если у владельца включён TOTP)."""
+    from app import crypto, twofa
+    from app.auth import find_user_by_email
+
+    if code is None:
+        with SessionLocal() as session:
+            admin = find_user_by_email(session, ADMIN_EMAIL)
+            if admin is not None and admin.totp_enabled:
+                secret = crypto.decrypt_secret(admin.totp_secret, str(admin.id))
+                code = twofa_code(secret)
     token = csrf(client, "/admin/confirm")
-    r = client.post(
-        "/admin/confirm",
-        data={"password": password, "csrf_token": token, "next": "/admin/"},
-        follow_redirects=False,
-    )
+    data = {"password": password, "csrf_token": token, "next": "/admin/"}
+    if code is not None:
+        data["code"] = code
+    r = client.post("/admin/confirm", data=data, follow_redirects=False)
     assert r.status_code == 303, r.text
+
+
+def twofa_code(secret: str, *, step_offset: int = 0) -> str:
+    """Код TOTP на текущий (или сдвинутый) шаг — для тестов повторного входа."""
+    import pyotp
+    from datetime import datetime, timezone
+
+    step = int(datetime.now(timezone.utc).timestamp()) // 30 + step_offset
+    return pyotp.TOTP(secret, interval=30).generate_otp(step)
 
 
 def login(

@@ -131,12 +131,16 @@ class Settings:
         self.cookie_secure: bool = self.is_prod
         self.session_idle_minutes: int = _int("SESSION_IDLE_MINUTES", 30)
         self.session_abs_hours: int = _int("SESSION_ABS_HOURS", 12)
-        self.sudo_minutes: int = _int("SUDO_MINUTES", 10)
+        # Step-up окно: 5 минут (как в эталоне). Подтверждение = пароль + TOTP.
+        self.sudo_minutes: int = _int("SUDO_MINUTES", 5)
 
         # --- админ-панель (Admin Shield) ---
         # Сессия администратора живёт меньше обычной и умирает быстрее без
         # активности: украденная cookie должна успеть сгореть.
         self.admin_session_minutes: int = _int("ADMIN_SESSION_MINUTES", 60)
+        # Не больше N активных сессий на аккаунт: новый вход вытесняет самую
+        # раннюю. Иначе украденные cookie копятся годами и не гаснут.
+        self.max_sessions_per_user: int = _int("MAX_SESSIONS_PER_USER", 5)
         self.admin_idle_minutes: int = _int("ADMIN_IDLE_MINUTES", 15)
         # Вход в админку перебирают жёстче: 3 попытки вместо 5 и длинный лок.
         self.admin_login_max_per_account: int = _int("ADMIN_LOGIN_MAX_PER_ACCOUNT", 3)
@@ -272,9 +276,10 @@ class Settings:
         # (https://kroshka.dpdns.org/.well-known/cyberpassport-verification.txt).
         # Не секрет: его читает сканер VERIX. Пусто — адрес отвечает 404.
         self.cyberpassport_verification: str = os.getenv("CYBERPASSPORT_VERIFICATION", "").strip()
-        # Потолок размера тела запроса: наши формы — единицы килобайт,
-        # 1 МиБ с запасом. Нужен против «залил 50 МБ в форму» (см. app/limits.py).
-        self.max_body_bytes: int = _int("MAX_BODY_BYTES", 1024 * 1024)
+        # Потолок размера тела запроса: наши формы — единицы килобайт, 64 КиБ
+        # с большим запасом (самое длинное поле — отзыв 2000 символов). Нужен
+        # против «залил 50 МБ в форму» (см. app/limits.py); nginx-эталон держит 24k.
+        self.max_body_bytes: int = _int("MAX_BODY_BYTES", 64 * 1024)
 
     @property
     def is_sqlite(self) -> bool:

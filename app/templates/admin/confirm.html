@@ -1,8 +1,9 @@
 {% extends "admin/base_admin.html" %}
 {% block admin_content %}
 <h1>Подтверждение действия</h1>
-<p>Это действие меняет права, цены или доступность позиций. Введите пароль ещё раз —
-подтверждение действует 10 минут.</p>
+<p>Это действие меняет права, цены или доступность позиций. Введите пароль ещё раз
+{%- if admin.totp_enabled %} и текущий код из приложения-аутентификатора{% endif %} —
+подтверждение действует {{ sudo_minutes }} минут.</p>
 {% if error %}<div class="error">{{ error }}</div>{% endif %}
 <form method="post" action="{{ admin_base }}/confirm" class="panel narrow">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -10,6 +11,13 @@
   <label>Ваш пароль
     <input type="password" name="password" required maxlength="256" autocomplete="current-password" autofocus>
   </label>
+  {% if admin.totp_enabled %}
+  <label>Код 2FA (6 цифр)
+    <input type="text" name="code" required inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7"
+           autocomplete="one-time-code" placeholder="123456">
+  </label>
+  <p class="muted">Код, которым вы входили, уже использован — дождитесь нового (каждые 30 секунд).</p>
+  {% endif %}
   <button type="submit" class="primary">Подтвердить</button>
 </form>
 {% endblock %}

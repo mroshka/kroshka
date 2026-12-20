@@ -284,3 +284,28 @@ def test_demo_setup_legacy_public_demo_flag_does_not_break_old_start_command() -
         assert "недопустим" not in result.stderr
         assert not os.path.exists(os.path.join(directory, "demo.db"))
         assert "пароль" not in result.stdout.lower()
+
+
+def test_semgrep_rules_and_blocklist_are_present():
+    """Правила Semgrep покрывают ключевые классы CWE, блоклист паролей лежит в репозитории."""
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parent.parent
+    data = yaml.safe_load((root / "ops" / "semgrep.yaml").read_text(encoding="utf-8"))
+    ids = {rule["id"] for rule in data["rules"]}
+    required = {
+        "kroshka-eval-exec",
+        "kroshka-unsafe-deserialization",
+        "kroshka-shell-true",
+        "kroshka-sql-string-interpolation",
+        "kroshka-weak-hash",
+        "kroshka-insecure-random",
+        "kroshka-tls-verify-disabled",
+        "kroshka-jinja-safe-filter",
+        "kroshka-html-sink",
+        "kroshka-hardcoded-secret",
+    }
+    assert required <= ids
+    assert (root / "app" / "data" / "blocked_passwords.txt.gz").stat().st_size > 1000

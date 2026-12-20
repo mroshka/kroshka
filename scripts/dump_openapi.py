@@ -71,9 +71,11 @@ FIELD_HINTS: dict[tuple[str, str], str] = {
     ("AdminProductForm", "is_active"): "показывать на витрине",
     ("AdminOrderStatusForm", "status"): "новый статус; допустимые переходы — см. описание операции",
     ("AdminUserForm", "is_active"): "false — заблокировать вход покупателю; true — разблокировать",
-    ("SecurityAlertForm", "action"): "save — сохранить URL/секрет; clear — удалить настройку из базы",
+    ("SecurityAlertForm", "action"): "save — сохранить URL/секрет; clear — удалить настройку из базы; test — отправить пробное оповещение",
     ("SecurityAlertForm", "url"): "HTTPS URL внешнего webhook; для ntfy.sh — длинное случайное имя темы",
     ("SecurityAlertForm", "secret"): "необязательный секрет HMAC-подписи X-Kroshka-Signature; пусто — оставить прежний для того же URL",
+    ("AdminProductForm", "version"): "версия товара из скрытого поля формы; при расхождении с базой возвращается 409",
+    ("SecurityAlertForm", "version"): "версия настройки из скрытого поля формы; при расхождении сохранение отклоняется (409-логика, оптимистичная блокировка)",
 }
 
 CSRF_PROPERTY = {
@@ -425,13 +427,16 @@ ROUTES: list[Route] = [
           page=True, auth="admin",
           params=[{"name": "product_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
           extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
-    Route("post", "/admin/products/{product_id}/edit", "admin", "Обновить товар", "",
+    Route("post", "/admin/products/{product_id}/edit", "admin", "Обновить товар",
+          "Оптимистичная блокировка: форма присылает `version`, которую видела. Если в базе "
+          "версия уже другая (правку сохранили в другой вкладке), возвращается 409 и запись "
+          "`admin.product.update` с outcome=deny; данные не перезаписываются.",
           body="AdminProductForm", redirect=True, auth="admin",
           params=[{"name": "product_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
           extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
     Route("post", "/admin/products/{product_id}/delete", "admin", "Снять товар с продажи",
           "Мягкое удаление: запись остаётся в БД, чтобы не разрушить историю заявок. "
-          "Требует подтверждения паролем (step-up) — окно действует 10 минут.",
+          "Требует подтверждения паролем и 2FA (step-up) — окно действует 5 минут.",
           body="CsrfOnlyForm", redirect=True, auth="sudo",
           params=[{"name": "product_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
           extra={"responses": {"404": {"$ref": "#/components/responses/NotFound"}}}),
@@ -488,10 +493,12 @@ ROUTES: list[Route] = [
           "быть https:// без логина/пароля в адресе. Событие admin.security.alert_settings "
           "пишется в аудит без самого URL и секрета.",
           body="SecurityAlertForm", redirect=True, auth="sudo"),
-    Route("get", "/admin/confirm", "admin", "Подтверждение паролем (step-up)",
-          "Страница повторного ввода пароля для опасных операций.", page=True, auth="admin"),
-    Route("post", "/admin/confirm", "admin", "Подтвердить паролем",
-          "Открывает окно step-up на 10 минут. Без него опасные операции недоступны.",
+    Route("get", "/admin/confirm", "admin", "Подтверждение действием (step-up)",
+          "Страница повторного ввода пароля (и кода TOTP, если у владельца включён второй фактор) для опасных операций.", page=True, auth="admin"),
+    Route("post", "/admin/confirm", "admin", "Подтвердить паролем и 2FA",
+          "Открывает окно step-up на 5 минут. Подтверждение = пароль + код TOTP, если второй "
+          "фактор включён; уже принятый код (в том числе код входа) повторно не принимается. "
+          "Без step-up опасные операции недоступны.",
           body="ConfirmPasswordForm", redirect=True, auth="admin"),
     # ---------------- служебное ----------------
     Route("get", "/healthz", "service", "Проверка живости",

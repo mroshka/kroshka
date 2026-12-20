@@ -192,6 +192,12 @@ def load_security_alert_config(db: Session) -> tuple[str, str, str]:
     return "", "", "none"
 
 
+def security_alert_version(db: Session) -> int:
+    """Версия настройки webhook для оптимистичной блокировки формы."""
+    row = db.get(AppSetting, ALERT_SETTING_KEY)
+    return int(row.version) if row is not None else 0
+
+
 def save_security_alert_config(
     db: Session, url: str, secret: str, user_id: int | None
 ) -> None:
@@ -203,12 +209,14 @@ def save_security_alert_config(
             AppSetting(
                 key=ALERT_SETTING_KEY,
                 value=encrypted,
+                version=1,
                 updated_at=utcnow(),
                 updated_by_user_id=user_id,
             )
         )
     else:
         row.value = encrypted
+        row.version = int(row.version or 0) + 1
         row.updated_at = utcnow()
         row.updated_by_user_id = user_id
     db.flush()
@@ -559,8 +567,39 @@ def create_session(
     sess.set_user_agent(request.headers.get("user-agent") or "")
     db.add(sess)
     db.flush()
+    _enforce_session_limit(db, user.id, keep_id=sess.id)
     _set_cookie(response, token)
     return sess
+
+
+def _enforce_session_limit(db: Session, user_id: int, *, keep_id: str) -> int:
+    """Вытесняет самые ранние сессии, когда их стало больше лимита.
+
+    Новая сессия всегда остаётся, а из прежних живут только `limit - 1`
+    самых свежих. Отозванная сессия сразу перестаёт пускать: load_session
+    проверяет revoked_at на каждом запросе.
+    """
+    limit = settings.max_sessions_per_user
+    if limit <= 0:
+        return 0
+    now = utcnow()
+    others = db.scalars(
+        select(UserSession)
+        .where(
+            UserSession.user_id == user_id,
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now,
+            UserSession.id != keep_id,
+        )
+        .order_by(UserSession.created_at.desc(), UserSession.id.desc())
+    ).all()
+    stale = others[max(limit - 1, 0):]
+    for old in stale:
+        old.revoked_at = now
+        old.flash = None
+    if stale:
+        db.flush()
+    return len(stale)
 
 
 def load_session(db: Session, request: Request) -> UserSession | None:

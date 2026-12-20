@@ -1025,6 +1025,9 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+      description: 'Оптимистичная блокировка: форма присылает `version`, которую видела. Если в базе версия
+        уже другая (правку сохранили в другой вкладке), возвращается 409 и запись `admin.product.update`
+        с outcome=deny; данные не перезаписываются.'
       parameters:
       - name: product_id
         in: path
@@ -1055,7 +1058,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
       description: 'Мягкое удаление: запись остаётся в БД, чтобы не разрушить историю заявок. Требует
-        подтверждения паролем (step-up) — окно действует 10 минут. **Требует step-up:** окно подтверждения
+        подтверждения паролем и 2FA (step-up) — окно действует 5 минут. **Требует step-up:** окно подтверждения
         паролем, 10 минут.'
       parameters:
       - name: product_id
@@ -1308,19 +1311,20 @@ paths:
     get:
       tags:
       - admin
-      summary: Подтверждение паролем (step-up)
+      summary: Подтверждение действием (step-up)
       operationId: get_admin_confirm
       responses:
         '200': *id001
         '303':
           $ref: '#/components/responses/Redirect'
-      description: Страница повторного ввода пароля для опасных операций.
+      description: Страница повторного ввода пароля (и кода TOTP, если у владельца включён второй фактор)
+        для опасных операций.
       security:
       - cookieAuth: []
     post:
       tags:
       - admin
-      summary: Подтвердить паролем
+      summary: Подтвердить паролем и 2FA
       operationId: post_admin_confirm
       responses:
         '303':
@@ -1329,7 +1333,9 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/Forbidden'
-      description: Открывает окно step-up на 10 минут. Без него опасные операции недоступны.
+      description: Открывает окно step-up на 5 минут. Подтверждение = пароль + код TOTP, если второй фактор
+        включён; уже принятый код (в том числе код входа) повторно не принимается. Без step-up опасные
+        операции недоступны.
       requestBody:
         required: true
         content:
@@ -1536,6 +1542,11 @@ components:
           default: false
           type: boolean
           description: показывать на витрине
+        version:
+          default: '0'
+          maxLength: 8
+          type: string
+          description: версия товара из скрытого поля формы; при расхождении с базой возвращается 409
         csrf_token:
           type: string
           description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
@@ -1589,7 +1600,8 @@ components:
           maxLength: 8
           minLength: 4
           type: string
-          description: save — сохранить URL/секрет; clear — удалить настройку из базы
+          description: save — сохранить URL/секрет; clear — удалить настройку из базы; test — отправить
+            пробное оповещение
         url:
           default: ''
           maxLength: 500
@@ -1601,6 +1613,12 @@ components:
           type: string
           description: необязательный секрет HMAC-подписи X-Kroshka-Signature; пусто — оставить прежний
             для того же URL
+        version:
+          default: '0'
+          maxLength: 8
+          type: string
+          description: версия настройки из скрытого поля формы; при расхождении сохранение отклоняется
+            (409-логика, оптимистичная блокировка)
         csrf_token:
           type: string
           description: CSRF-токен из скрытого поля формы (HMAC, привязан к сессии). Без него любой POST
