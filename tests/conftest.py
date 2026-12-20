@@ -66,7 +66,7 @@ USER_PASSWORD = "User-Str0ng-Passphrase-42"  # noqa: secret
 @pytest.fixture(scope="session")
 def client():
     init_db()
-    with TestClient(app, base_url="http://testserver") as c:
+    with TestClient(app, base_url="https://testserver") as c:
         yield c
 
 

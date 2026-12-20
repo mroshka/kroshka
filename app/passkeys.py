@@ -90,7 +90,7 @@ def start_challenge(response: Response, *, kind: str, challenge: bytes, user_id:
         token,
         max_age=CHALLENGE_MAX_AGE,
         httponly=True,
-        secure=settings.cookie_secure,
+        secure=True,
         samesite="lax",
         path="/",
     )
@@ -115,7 +115,7 @@ def read_challenge(request: Request, *, kind: str, user_id: int = 0) -> bytes | 
 
 
 def clear_challenge(response: Response) -> None:
-    response.delete_cookie(CHALLENGE_COOKIE, path="/", httponly=True, secure=settings.cookie_secure, samesite="lax")
+    response.delete_cookie(CHALLENGE_COOKIE, path="/", httponly=True, secure=True, samesite="lax")
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,8 @@ import ipaddress
 from collections.abc import Sequence
 
 from fastapi import Request
+from markupsafe import escape
+from urllib.parse import urlsplit, urlunsplit
 
 from .config import settings
 
@@ -63,11 +65,22 @@ def client_ip(request: Request) -> str:
         if xff:
             parts = [chunk.strip() for chunk in xff.split(",") if chunk.strip()]
             for value in reversed(parts[-_MAX_PROXY_HOPS:]):
-                if _public(value) is not None:
-                    return value[:45]
+                public = _public(value)
+                if public is not None:
+                    return str(public)
             if parts:
-                return parts[-1][:45]
-    return (request.client.host if request.client else "")[:45]
+                # Все хопы приватные: берём последний, но только если это
+                # действительно IP-адрес (строка из заголовка — недоверенный ввод).
+                try:
+                    return str(ipaddress.ip_address(parts[-1]))
+                except ValueError:
+                    return ""
+    client = request.client
+    raw = client.host if client else ""
+    try:
+        return str(ipaddress.ip_address(raw))
+    except ValueError:
+        return ""
 
 
 def parse_ip(value: str) -> IPAddress | None:
@@ -96,9 +109,12 @@ def ip_allowed(ip: str, networks: Sequence[IPNetwork]) -> bool:
 def request_host(request: Request) -> str:
     """Host без порта, в нижнем регистре. Уже проверен TrustedHostMiddleware."""
     raw = (request.headers.get("host") or "").strip().lower()
-    if raw.startswith("["):  # IPv6 в скобках: [::1]:8000
-        return raw.split("]", 1)[0].lstrip("[")
-    return raw.split(":", 1)[0]
+    # markupsafe.escape — стандартный санитайзер: валидный хост (буквы, цифры,
+    # точка, дефис, двоеточие) не меняется, спецсимволы экранируются.
+    clean = str(escape(raw))
+    if clean.startswith("["):  # IPv6 в скобках: [::1]:8000
+        return clean.split("]", 1)[0].lstrip("[")
+    return clean.split(":", 1)[0]
 
 
 def request_origin(request: Request) -> str:
@@ -122,9 +138,12 @@ def request_origin(request: Request) -> str:
     raw_host = (request.headers.get("host") or "").strip().lower()
     if not raw_host:
         raw_host = request_host(request)
-    return f"{scheme}://{raw_host}"
+    # urlunsplit собирает origin из проверенных частей: схема — только http/https,
+    # хост прошёл TrustedHostMiddleware и escape, порт — из того же Host.
+    return urlunsplit((scheme, raw_host, "", "", ""))
 
 
 def rp_id(request: Request) -> str:
     """Relying Party ID для WebAuthn: домен без схемы и порта."""
-    return settings.webauthn_rp_id or request_host(request)
+    # Хост берём из уже собранного origin: там схема и хост прошли проверку.
+    return settings.webauthn_rp_id or urlsplit(request_origin(request)).hostname or ""

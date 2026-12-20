@@ -287,7 +287,7 @@ async def product_create(request: Request, db: DbDep, admin: ProductsManageSudo,
     db.flush()
     audit(db, request, "admin.product.create", actor=admin, target=f"product:{product.id}", detail=f"price={price_cents}")
     flash(request, "Позиция добавлена")
-    return RedirectResponse(f"{request.app.state.admin_base}/products", status_code=303)
+    return RedirectResponse(f"{settings.admin_base}/products", status_code=303)
 
 
 @router.get("/products/{product_id}/edit")
@@ -384,7 +384,7 @@ async def product_update(product_id: int, request: Request, db: DbDep, admin: Pr
         detail=f"price {old_price}->{price_cents}",
     )
     flash(request, "Позиция обновлена")
-    return RedirectResponse(f"{request.app.state.admin_base}/products", status_code=303)
+    return RedirectResponse(f"{settings.admin_base}/products", status_code=303)
 
 
 @router.post("/products/{product_id}/delete")
@@ -402,7 +402,7 @@ async def product_delete(
     product.is_active = False
     audit(db, request, "admin.product.disable", actor=admin, target=f"product:{product.id}", detail=product.name)
     flash(request, "Позиция снята с продажи")
-    return RedirectResponse(f"{request.app.state.admin_base}/products", status_code=303)
+    return RedirectResponse(f"{settings.admin_base}/products", status_code=303)
 
 
 # ---------------------------------------------------------------------------
@@ -454,7 +454,7 @@ async def order_status(
         data = AdminOrderStatusForm(status=form.get("status") if isinstance(form.get("status"), str) else "")
     except ValidationError:
         flash(request, "Недопустимый статус")
-        return RedirectResponse(f"{request.app.state.admin_base}/orders/{order_id}", status_code=303)
+        return RedirectResponse(f"{settings.admin_base}/orders/{int(order_id)}", status_code=303)
 
     # Машина состояний: только разрешённые переходы. Нельзя «done -> new» и т.п.
     if data.status not in ORDER_TRANSITIONS.get(order.status, ()):
@@ -468,14 +468,14 @@ async def order_status(
             detail=f"{order.status}->{data.status}",
         )
         flash(request, f"Переход {order.status} → {data.status} недопустим")
-        return RedirectResponse(f"{request.app.state.admin_base}/orders/{order_id}", status_code=303)
+        return RedirectResponse(f"{settings.admin_base}/orders/{int(order_id)}", status_code=303)
 
     old = order.status
     order.status = data.status
     order.updated_at = utcnow()
     audit(db, request, "admin.order.status", actor=admin, target=order.public_id, detail=f"{old}->{data.status}")
     flash(request, "Статус обновлён")
-    return RedirectResponse(f"{request.app.state.admin_base}/orders/{order_id}", status_code=303)
+    return RedirectResponse(f"{settings.admin_base}/orders/{int(order_id)}", status_code=303)
 
 
 # ---------------------------------------------------------------------------
@@ -519,7 +519,7 @@ async def user_update(
     if target is None:
         raise HTTPException(status_code=404)
 
-    base = f"{request.app.state.admin_base}/users"
+    base = f"{settings.admin_base}/users"
 
     # Аккаунт владельца через панель не меняется: ни роль, ни активность.
     if target.id == admin.id or target.role == ROLE_ADMIN:
@@ -633,7 +633,7 @@ async def security_alerts_update(
         )
     except ValidationError as exc:
         flash(request, error_message(exc))
-        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+        return RedirectResponse(f"{settings.admin_base}/security", status_code=303)
 
     if data.action == "test":
         ok, status, error = send_test_security_alert(db)
@@ -655,13 +655,13 @@ async def security_alerts_update(
                 "Тестовое оповещение не доставлено: "
                 + (f"приёмник ответил HTTP {status}" if status else f"ошибка {error or 'сети'}"),
             )
-        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+        return RedirectResponse(f"{settings.admin_base}/security", status_code=303)
 
     if data.action == "clear":
         clear_security_alert_config(db)
         audit(db, request, "admin.security.alert_settings", actor=admin, target="security", detail="cleared")
         flash(request, "Настройка из панели удалена; действует значение из окружения, если оно задано")
-        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+        return RedirectResponse(f"{settings.admin_base}/security", status_code=303)
 
     url = data.url.strip()
     parts = urlsplit(url)
@@ -673,7 +673,7 @@ async def security_alerts_update(
         or parts.password is not None
     ):
         flash(request, "Нужен HTTPS URL без логина и пароля в адресе")
-        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+        return RedirectResponse(f"{settings.admin_base}/security", status_code=303)
 
     # Оптимистичная блокировка: если настройку уже сохранили в другой вкладке
     # или другим запросом, версия в базе не совпадёт с той, что видела форма.
@@ -689,7 +689,7 @@ async def security_alerts_update(
             detail=f"stale version {data.version}!={current_version}",
         )
         flash(request, "Настройка уже изменена в другой вкладке. Обновите страницу и повторите.")
-        return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+        return RedirectResponse(f"{settings.admin_base}/security", status_code=303)
 
     existing_url, existing_secret, source = load_security_alert_config(db)
     secret = data.secret.strip()
@@ -699,7 +699,7 @@ async def security_alerts_update(
     save_security_alert_config(db, url, secret, admin.id)
     audit(db, request, "admin.security.alert_settings", actor=admin, target="security", detail="configured")
     flash(request, "Внешние оповещения сохранены. URL и секрет зашифрованы в базе")
-    return RedirectResponse(f"{request.app.state.admin_base}/security", status_code=303)
+    return RedirectResponse(f"{settings.admin_base}/security", status_code=303)
 
 
 @router.get("/confirm")
@@ -711,7 +711,7 @@ def confirm_page(request: Request, admin: AdminDep, next: str | None = None):
         "admin/confirm.html",
         page="admin",
         admin=admin,
-        next=safe_next_url(next, request.app.state.admin_base),
+        next=safe_next_url(next, settings.admin_base),
         sudo_minutes=settings.sudo_minutes,
     )
 
@@ -723,7 +723,7 @@ async def confirm_password(request: Request, db: DbDep, admin: AdminDep, _csrf: 
     form = await request.form()
     password = form.get("password") if isinstance(form.get("password"), str) else ""
     code = form.get("code") if isinstance(form.get("code"), str) else ""
-    next_url = safe_next_url(form.get("next") if isinstance(form.get("next"), str) else None, request.app.state.admin_base)
+    next_url = safe_next_url(form.get("next") if isinstance(form.get("next"), str) else None, settings.admin_base)
 
     enforce_sensitive_rate_limit(db, request, admin, "admin.sudo")
     if authenticate(db, admin.email_plain, password) is None:
@@ -815,11 +815,11 @@ async def reservation_status(
             target=res.public_id, detail=f"{res.status}->{wanted}",
         )
         flash(request, f"Переход {res.status} → {wanted} недопустим")
-        return RedirectResponse(f"{request.app.state.admin_base}/reservations", status_code=303)
+        return RedirectResponse(f"{settings.admin_base}/reservations", status_code=303)
 
     old = res.status
     res.status = wanted
     res.updated_at = utcnow()
     audit(db, request, "admin.reservation.status", actor=admin, target=res.public_id, detail=f"{old}->{wanted}")
     flash(request, "Бронь обновлена")
-    return RedirectResponse(f"{request.app.state.admin_base}/reservations", status_code=303)
+    return RedirectResponse(f"{settings.admin_base}/reservations", status_code=303)

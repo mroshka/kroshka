@@ -146,8 +146,9 @@ def test_guard_cookie_flags(client):
     cookie = next(c for c in client.cookies.jar if c.name == guard.COOKIE_NAME)
     assert cookie.has_nonstandard_attr("HttpOnly")
     assert cookie._rest.get("SameSite", "").lower() == "lax"
-    # В dev Secure выключен (сайт на http), в проде включается автоматически.
-    assert cookie.secure == settings.cookie_secure
+    # Флаг Secure ставится всегда: браузер не отдаст cookie по http
+    # (исключение — localhost, где разработка и идёт).
+    assert cookie.secure is True
 
 
 def test_trusted_device_records_label_and_audit(client):

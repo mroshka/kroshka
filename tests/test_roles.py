@@ -103,7 +103,7 @@ def test_admin_can_block_and_unblock_customer(client):
     admin_id = make_admin()
     target_id = make_user("block-me@bakery.test")
 
-    other = TestClient(app)
+    other = TestClient(app, base_url="https://testserver")
     try:
         assert login(other, "block-me@bakery.test", USER_PASSWORD).status_code == 303
         assert other.get("/account").status_code == 200

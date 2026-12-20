@@ -205,7 +205,7 @@ def test_independent_session_cannot_read_booking_pii(client: TestClient):
     )
     location = created.headers["location"]
 
-    with TestClient(app, base_url="http://testserver") as other:
+    with TestClient(app, base_url="https://testserver") as other:
         r = other.get(location)
     assert r.status_code == 200
     assert "Столик забронирован" in r.text

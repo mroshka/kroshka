@@ -118,7 +118,7 @@ def _set_cookie(response: Response, device_id: str, token: str, *, days: int = T
         value=f"{device_id}.{token}",
         max_age=days * 24 * 3600,
         httponly=True,                 # JS не прочитает -> XSS не украдёт доверие
-        secure=settings.cookie_secure,
+        secure=True,
         samesite="lax",
         path="/",
     )
@@ -129,7 +129,7 @@ def clear_cookie(response: Response) -> None:
         key=COOKIE_NAME,
         path="/",
         httponly=True,
-        secure=settings.cookie_secure,
+        secure=True,
         samesite="lax",
     )
 

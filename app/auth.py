@@ -514,14 +514,14 @@ def _set_cookie(response: Response, token: str) -> None:
         value=token,
         max_age=settings.session_abs_hours * 3600,
         httponly=True,          # JS не читает cookie -> украсть через XSS нельзя
-        secure=settings.cookie_secure,  # только HTTPS (в проде; в dev — http)
+        secure=True,            # всегда: браузер не отдаст cookie по http (localhost — исключение)
         samesite="lax",         # CSRF-барьер №1, при этом не ломает обычную навигацию
         path="/",
     )
 
 
 def clear_cookie(response: Response) -> None:
-    response.delete_cookie(key=settings.cookie_name, path="/", httponly=True, secure=settings.cookie_secure, samesite="lax")
+    response.delete_cookie(key=settings.cookie_name, path="/", httponly=True, secure=True, samesite="lax")
 
 
 def create_session(

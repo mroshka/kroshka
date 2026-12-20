@@ -233,7 +233,7 @@ def test_backup_codes_shown_once_and_counted_in_account(client):
 
 def test_enable_revokes_other_sessions(client):
     make_user(EMAIL)
-    other = TestClient(app, base_url="http://testserver")
+    other = TestClient(app, base_url="https://testserver")
     login(other, EMAIL, USER_PASSWORD)
     assert other.get("/account").status_code == 200
 
@@ -534,7 +534,7 @@ def test_disable_requires_password_and_code(client):
 def test_disable_accepts_backup_code_and_kills_other_sessions(client):
     make_user(EMAIL)
     _, codes, _ = _enable(client)
-    other = TestClient(app, base_url="http://testserver")
+    other = TestClient(app, base_url="https://testserver")
     login(other, EMAIL, USER_PASSWORD)
     other.post("/login/2fa", data={"code": "444444", "csrf_token": _pending_token(other)})
 

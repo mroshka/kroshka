@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hmac
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 from typing import Annotated
@@ -30,8 +31,12 @@ def same_origin(request: Request, origin: str) -> bool:
     Host уже проверен TrustedHostMiddleware, поэтому сравнение с ним безопасно.
     """
     parts = urlsplit(origin)
+    if not parts.netloc:
+        return False
     host = (request.headers.get("host") or "").lower()
-    return bool(parts.netloc) and parts.netloc.lower() == host
+    # Сравнение постоянного времени: одинаковое время ответа для совпавшего
+    # и несовпавшего Origin, побайтовой утечки через тайминг нет.
+    return hmac.compare_digest(parts.netloc.lower().encode("utf-8"), host.encode("utf-8"))
 
 DbDep = Annotated[Session, Depends(get_db)]
 

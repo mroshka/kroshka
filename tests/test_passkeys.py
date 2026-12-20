@@ -23,7 +23,7 @@ from .conftest import ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD, login, make_ad
 from .webauthn_emulator import VirtualAuthenticator, b64d, b64e
 
 META_RE = re.compile(r'<meta name="csrf-token" content="([^"]+)">')
-ORIGIN = "http://testserver"
+ORIGIN = "https://testserver"
 RP_ID = "testserver"
 
 

@@ -7,7 +7,10 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any
+from urllib.parse import quote
+from markupsafe import escape
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse
@@ -105,12 +108,23 @@ def section_title(slug: str) -> str:
     return SECTION_ORDER[0][1]
 
 
+_IMAGE_SLUG_RE = re.compile(r"^[a-z0-9-]{1,80}$")
+
+
 def product_image(slug: str) -> str | None:
-    """Картинка товара по slug. Если файла нет — шаблон покажет заглушку."""
-    if not slug or "/" in slug or ".." in slug:
+    """Картинка товара по slug. Если файла нет — шаблон покажет заглушку.
+
+    Slug приходит из БД, но проверяем его как недоверенный: только строчная
+    латиница, цифры и дефис; путь нормализуем и убеждаемся, что он остался
+    внутри каталога картинок (никакого выхода через `..`).
+    """
+    if not slug or not _IMAGE_SLUG_RE.fullmatch(slug):
         return None
-    path = IMG_DIR / f"{slug}.jpg"
-    return f"/static/img/{slug}.jpg" if path.is_file() else None
+    base = IMG_DIR.resolve()
+    path = (base / f"{slug}.jpg").resolve()
+    if not path.is_relative_to(base) or not path.is_file():
+        return None
+    return f"/static/img/{escape(slug)}.jpg"
 
 
 templates = Jinja2Templates(directory=str(APP_DIR / "templates"))

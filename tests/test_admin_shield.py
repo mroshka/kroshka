@@ -199,11 +199,14 @@ def test_ordinary_404_does_not_ban(client):
     assert client.get("/login").status_code == 200
 
 
-def test_expired_ban_is_lifted(client):
+def test_expired_ban_is_lifted(client, monkeypatch):
+    # client_ip возвращает только валидный IP (строка из заголовка — недоверенный
+    # ввод), а у TestClient хост «testclient»; подставляем настоящий адрес.
+    monkeypatch.setattr(admin_shield, "client_ip", lambda request: "203.0.113.9")
     with SessionLocal() as db:
         db.add(
             BlockedIP(
-                ip_hash=admin_shield._hash_ip("testclient"),
+                ip_hash=admin_shield._hash_ip("203.0.113.9"),
                 reason="honeypot",
                 hits=9,
                 until=utcnow() - timedelta(minutes=1),

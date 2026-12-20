@@ -1125,7 +1125,7 @@ def test_account_lists_and_revokes_active_sessions(client):
 
     email = "sessions@bakery.test"
     user_id = make_user(email)
-    other = TestClient(app)
+    other = TestClient(app, base_url="https://testserver")
     try:
         assert login(other, email, USER_PASSWORD).status_code == 303
         assert login(client, email, USER_PASSWORD).status_code == 303
@@ -1160,7 +1160,7 @@ def test_account_lists_and_revokes_active_sessions(client):
 
         # Чужой пользователь не может отозвать даже известный ему id сессии.
         make_user("sessions-intruder@bakery.test")
-        intruder = TestClient(app)
+        intruder = TestClient(app, base_url="https://testserver")
         try:
             assert login(intruder, "sessions-intruder@bakery.test", USER_PASSWORD).status_code == 303
             intruder_token = csrf(intruder, "/account")
@@ -1213,7 +1213,7 @@ def test_session_limit_evicts_oldest(client):
     try:
         # Разные браузеры = разные cookie-jar: вход в новом не гасит прежний.
         for _ in range(settings.max_sessions_per_user + 2):
-            other = TestClient(app, base_url="http://testserver")
+            other = TestClient(app, base_url="https://testserver")
             clients.append(other)
             r = login(other, email, USER_PASSWORD)
             assert r.status_code == 303
