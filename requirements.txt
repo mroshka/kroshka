@@ -15,7 +15,7 @@ python-dotenv==1.2.4
 webauthn==3.0.1
 # dev/test
 pytest==9.2.0
-httpx==0.28.1
+httpx==0.29.0
 pyyaml==6.0.4       # только для генерации openapi.yaml (scripts/dump_openapi.py)
 # драйвер PostgreSQL: нужен, если DATABASE_URL указывает на Postgres
 # (хостинг без постоянного диска — Render/Neon, VPS с Postgres).
